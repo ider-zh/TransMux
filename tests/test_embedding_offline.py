@@ -25,7 +25,7 @@ def test_missing_cache_returns_actionable_error(monkeypatch):
         raise OSError('cache missing')
     monkeypatch.setitem(sys.modules, 'sentence_transformers', SimpleNamespace(SentenceTransformer=lambda *a, **kw: None))
     monkeypatch.setitem(sys.modules, 'huggingface_hub', SimpleNamespace(snapshot_download=missing))
-    with pytest.raises(ValueError, match='任务不会在线下载模型'):
+    with pytest.raises(ValueError, match='预先安装完整模型缓存或配置 embedding 服务'):
         rag.local_model('missing/model')
 
 

@@ -1,0 +1,66 @@
+:root {
+  color-scheme: light;
+  font-family: Inter, system-ui, "PingFang SC", "Microsoft YaHei", sans-serif;
+  color: #192820;
+  background: #f5f5ef;
+}
+* { box-sizing: border-box; }
+body { margin: 0; }
+a { color: inherit; }
+a:focus-visible { outline: 2px solid #246549; outline-offset: 5px; }
+.shell { width: min(1120px, calc(100% - 3rem)); margin-inline: auto; }
+.site-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 1rem;
+  min-height: 72px;
+  border-bottom: 1px solid #d5ded4;
+}
+.brand { font-weight: 750; font-size: 1.25rem; text-decoration: none; }
+.header-link, .text-link { text-underline-offset: .3em; }
+.hero {
+  padding-block: clamp(3rem, 9vw, 8rem);
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: clamp(2rem, 6vw, 5rem);
+  align-items: center;
+}
+.hero h1 { margin: 0; font-size: clamp(2.6rem, 5.6vw, 5rem); line-height: 1.1; letter-spacing: -.045em; }
+.hero-copy p { margin: 1.5rem 0; line-height: 1.8; color: #46574b; max-width: 29rem; }
+.hero-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 1rem 1.5rem; }
+.primary-link {
+  display: inline-flex;
+  align-items: center;
+  gap: .8rem;
+  min-height: 44px;
+  padding: .75rem 1.1rem;
+  border-radius: .5rem;
+  color: #fff;
+  background: #21583f;
+  text-decoration: none;
+  font-weight: 650;
+}
+.primary-link:hover { background: #17452f; }
+.example { margin: 0; background: #fff; border: 1px solid #d5ded4; border-radius: 1rem; overflow: hidden; }
+.example figcaption { padding: 1.3rem 1.5rem; font-weight: 700; border-bottom: 1px solid #d5ded4; }
+.example-text { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.example-text > div, .example-review { padding: 1.35rem 1.5rem; }
+.example-text > div + div { border-left: 1px solid #d5ded4; }
+.example h2 { margin: 0 0 .65rem; font-size: .9rem; color: #21583f; }
+.example p, .workflow p { margin: 0; line-height: 1.65; overflow-wrap: anywhere; }
+.example-review { background: #e9f1e9; border-top: 1px solid #d5ded4; }
+.workflow { padding-block: 2.25rem 4rem; border-top: 1px solid #d5ded4; }
+.workflow h2 { margin: 0 0 1.25rem; }
+.workflow ol { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1rem; list-style: none; margin: 0; padding: 0; }
+.workflow li { padding: 1.25rem; border: 1px solid #d5ded4; border-radius: .65rem; background: #fbfbf8; }
+.workflow h3 { margin: 0 0 .6rem; }
+.workflow p { color: #46574b; }
+@media (max-width: 740px) {
+  .shell { width: calc(100% - 2rem); }
+  .hero, .workflow ol { grid-template-columns: 1fr; }
+}
+@media (max-width: 420px) {
+  .example-text { grid-template-columns: 1fr; }
+  .example-text > div + div { border-left: 0; border-top: 1px solid #d5ded4; }
+}

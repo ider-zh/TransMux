@@ -1,132 +1,82 @@
 # 排版与导出
 
-> 当前 v2 已实现语义结构识别、引文匹配、编号重排和处理报告，见本文末尾“第三阶段”。前两阶段描述保留为实现背景；v1 仍使用原有保守排版流程。
+## 使用入口
 
+| 版本 | 操作与约束 | 代码 |
+| --- | --- | --- |
+| v2 对话工作区 | 附加一份文档，选择「排版」和预设。上传的原稿可直接使用，翻译或其他受审核约束的产出须先通过人工审核，服务会核对文件摘要。对话中可打开 DOCX 阅读预览、PDF 预览和处理报告。 | [任务选项与校验](../transmux/static_v2/app.js) · [任务路由和 `WorkspaceWorker.typeset`](../transmux/v2.py) · [审核校验](../transmux/reviews.py) |
+| v1 排版面板 | 从 DOCX 文件进入「排版与导出」，或上传独立 DOCX 文稿。面板提供 PDF 预览、模板结构修正、检查结果和导出历史。修正仅应用于本次生成，同一输入的历史版本可继续下载。 | [面板逻辑](../transmux/static/layout.js) · [面板结构](../transmux/static/index.html) · [文稿与导出路由](../transmux/app.py) |
 
-## 已确认的产品范围
+v2 任务使用 `POST /api/projects/{pid}/messages`，提交 `kind: "layout"`、恰好一个 `file_ids` 元素和 `template`。任务产生独立的 DOCX、可用时的 PDF、检查记录 JSON 和期刊排版报告。DOCX、PDF、报告分别登记为待审核版本。产出命名采用「文档标题-模板-产出类型」，译文优先沿对照和审核版本链追溯原始上传标题。
 
-- 两个入口：完成的译文；独立上传的 DOCX 文稿。首版不处理独立 PDF 排版。
-- 默认保留原文档格式、引用样式及内容；直接下载 DOCX 不经过重写。
-- 选择期刊预设后才应用排版、引用和参考文献规则。首批预设计划为 JCST 和 IEEE Access，按具体官方投稿模板及其版本管理。
-- 官方预设不可直接修改，可复制为标注“自定义”的版式。
-- Agent 识别结构、匹配引用、补全文献信息；确定性的程序负责字体、分栏、编号、参考文献格式与文件生成。
-- 每个项目维护独立文献库，同项目文档复用。无需用户额外上传 BibTeX 或 RIS。
-- 唯一标识匹配、无冲突的缺失字段可自动补全；候选歧义及冲突交给用户确认。记录字段来源和修改历史，保护人工修改。
-- 外部检索只发送查找文献所需的元数据，不发送整篇稿件。不得编造文献事实。
-- 保留图片、表格、公式；不能可靠排版时列出问题，不擅自重写内容或删除对象。
-- 先生成预览与检查结果，再下载 DOCX/PDF。有未解决问题允许导出草稿，不宣称完全符合期刊要求。
-- 所有生成结果独立保存版本，不改写已有导出。
+v1 使用 `POST /api/projects/{pid}/files?kind=manuscript` 上传独立 DOCX，并通过 `POST /api/projects/{pid}/jobs` 提交 `kind: "layout"`、`file_id` 和 `template`。期刊预设须先用 `GET /api/projects/{pid}/files/{fid}/structure` 获取 `source_sha256`，提交时一并传入摘要和可选的 `roles` 段落类型覆盖表。导出历史在 `GET /api/projects/{pid}/files/{fid}/exports`，导出文件在 `GET /api/projects/{pid}/exports/{eid}/{format}`，PDF 可加 `?preview=true` 内嵌预览。模板和 PDF 渲染能力由 `GET /api/layout/capabilities` 返回。
 
-## 第一阶段：已实现
+## 模板与规则
 
-### 用户界面
+| ID | 规则版本 | v2 引文样式 | 规则与提取脚本 |
+| --- | --- | --- | --- |
+| `original` | 1 | 沿用输入格式和引文 | [原格式导出](../transmux/layout.py) |
+| `ieee-access` | `2024.04-r1` | 行内方括号数字 | [IEEE Access 投稿版](../transmux/templates/ieee-access.json) · [提取脚本](../scripts/extract_access_template.py) |
+| `jcst` | `2022.06-r1` | 上标方括号数字 | [JCST 出版版](../transmux/templates/jcst.json) · [提取脚本](../scripts/extract_jcst_template.py) |
+| `jcst-submit` | `2022.09-submit-r1` | 上标方括号数字 | [JCST 投稿版](../transmux/templates/jcst-submit.json) · [提取脚本](../scripts/extract_jcst_submit_template.py) |
 
-项目文件区的“排版与导出”折叠入口支持上传独立 DOCX。文件列表中的 DOCX 原文、译文、对话修改版和独立文稿可打开导出面板；独立文稿不进入待翻译文档选项。
+v2 面板提供全部四种选择，v1 面板提供前三种。v1 API 也接受 `jcst-submit`，所有 v1 预设均保留原引文与文献编号。
 
-面板提供原 DOCX 直接下载、生成预览、历史版本选择、PDF 预览、DOCX/PDF 和检查记录下载。面板占满窗口，PDF 预览、文档结构、检查结果使用独立标签页；PDF 及结构列表各自占满剩余空间。导出历史及下载按钮始终位于面板工具栏，另提供新标签页打开 PDF。手机端也使用标签切换。
+原格式导出对 DOCX 逐字节复制。v2 如使用 PDF、TXT 等可提取文本的非 DOCX 输入，先生成 DOCX 稿件，再应用所选预设。
 
-当前提供“保留原格式”“IEEE Access · 投稿排版草稿”和“JCST · 出版排版草稿”。文献识别、外部补全和自定义版式尚未实现，界面明确区分排版草稿与投稿合规。
+JSON 记录官方模板来源和 SHA-256，`rules` 定义段落角色、字体、字号和段落样式，`sections` 定义纸张、边距和分栏，`citations` 定义 v2 的引文规则。JCST 投稿版来自转换为 DOCX 的 Submit 模板，作者、机构、图题等附加角色沿用 Publish 样式。渲染直接使用仓库内规则，保留正文、现有对象与资源关系。缺失的前置信息、复杂对象和跨栏布局进入检查结果，由读者复核草稿。见 [OOXML 模板渲染与角色表](../transmux/presets.py)。
 
-### 数据和任务
+## v2 语义排版
 
-- `files.kind=manuscript` 表示独立排版文稿，原文件放在项目 `sources/`。
-- `jobs.kind=layout` 复用项目内串行、项目间并行的调度器，不启动 Agent，不构建 RAG。
-- `layout_exports` 记录项目、输入文件、任务、检查快照和创建时间。
-- 生成时将输入 DOCX 原样复制到 `data/exports/<project>/<export>/document.docx`；对发布译文使用已有的不可覆盖下载快照。
-- 同一目录保存 `document.pdf`（成功时）、`manifest.json` 和内部转换日志。转换临时配置在完成或取消后删除。
-- 检查记录包含原文件标识、模板 ID/版本、DOCX SHA-256、PDF SHA-256/页数、转换引擎、检查项与提示。
-- 保留原格式时 DOCX 不经重新序列化；所有模板的 PDF 转换前后都验证 DOCX SHA-256 相同。输入文件后续变化不影响已经保存的导出版本。
-- 先生成文件，再原子发布目录和保存数据库记录；数据库失败撤回目录。取消任务不发布半成品。
-- PDF 转换失败仍发布 DOCX 快照，任务标记“需处理”，用户可以查看原因并重试。重试创建新版本。
-- 删除项目时同时清理导出记录和文件，沿用项目忙碌检查与删除回滚机制。
+- Agent 分批识别段落角色、已有文献字段和原文锚点。字段必须逐字来自参考条目。程序按源文件摘要、文档块和段落 ID、引用的出现位置及文献 ID 校验计划，遇到失配或重叠的引用改写停止发布。
+- 引文锚点和方括号数字排除项各自使用段落 ID、原文片段及从 1 开始的出现序号。排除项只跳过指定位置，普通年份不参与排除。语义块和文献索引按序列化字符数计，上限分别为 16,000 和 65,000，超限时提示拆分。
+- 引文和参考文献按正文首次引用统一编号，未引用的条目保留在末尾，并保持原相对顺序。无法唯一匹配的数字引文标记为 `[?原编号]`，有歧义的自然语言引文保留原文。论文标题、含其他说明的括号、Word 字段与复杂文献条目受保守保护。
+- 程序按所选模板调整文献标点和字段顺序，可靠识别的出版物名称使用斜体。元数据缺失、无法覆盖原条目或存在复杂对象时，保留条目文字并仅更新编号。处理范围覆盖正文、题注和表格。元数据使用原稿信息，页眉页脚、脚注和尾注保留供人工复核。
+- 任务目录保存 `semantic-plan.json` 和 `semantic-rendered.json`。输出 `layout-report.md` 记录编号映射、改写锚点、未引用文献和需复核项。见 [语义规划、渲染与报告](../transmux/semantic_layout.py) · [运行时排版指令](../transmux/skills/layout/SKILL.md)。
 
-### PDF 转换
+## 导出存储与 PDF
 
-使用本机 LibreOffice，默认从 PATH 查找 `libreoffice` 或 `soffice`；可以通过 `TRANSMUX_LIBREOFFICE` 指定可执行文件。每次转换使用独立配置目录，120 秒超时，取消时终止该次转换进程组，不操作用户已有的 Office 进程。
+[导出实现](../transmux/layout.py)将导出快照保存到数据目录的 `exports/<project-id>/<export-id>/`，由 SQLite 的 `layout_exports` 索引。期刊预设另保存 `input.docx`。检查记录 `manifest.json` 包含模板版本、输入及输出摘要、PDF 渲染结果和检查结果。暂存完成后发布版本，登记异常时撤回目录。重试创建新版本。
 
-命令参数依据 [LibreOffice 官方文档](https://help.libreoffice.org/latest/en-GB/text/shared/guide/start_parameters.html)，采用 `--headless --convert-to pdf:writer_pdf_Export` 和独立 `UserInstallation`。
+PDF 由 LibreOffice 渲染，可通过 `TRANSMUX_LIBREOFFICE` 指定可执行文件。转换使用独立配置目录，超时为 120 秒，完成前检查 DOCX 摘要与 PDF 页数。宏、嵌入对象、外部资源或外部数据字段会阻止渲染。普通转换失败时仍可下载 DOCX。含检查项的期刊版式草稿和仅 DOCX 的导出会提示需处理。
 
-DOCX 包中有宏、嵌入对象、外部资源或外部数据字段时，保留原 DOCX 并提示处理，首阶段不进行自动 PDF 渲染。这是应用层检查，不是任意恶意 Office 文档的沙箱；当前服务仍适用于可信局域网。
+期刊版式中，表格后紧接内嵌图片时，图片段落的绝对段前间距补足 1 磅，按行计的零间距补为 0.1 行，给表格下边线留出绘制空间。
 
-PDF 字体替代、分页、复杂对象可能与 Word 有差异。第一阶段只校验 DOCX 原样保留、PDF 可读取及页数，不进行内容等价、视觉质量或期刊合规检查。应在预览中审阅图表、公式和分页。
+验证入口：[版本与转换](../tests/test_layout.py) · [模板样式](../tests/test_presets.py) · [语义引文](../tests/test_semantic_layout.py) · [审核门槛](../tests/test_human_reviews.py) · [v2 预览](../tests/test_v2.py)。
 
-### API
+## 真实 Agent 排版端到端验收
 
-- `GET /api/layout/capabilities`：当前支持的模板、是否检测到转换程序。
-- `POST /api/projects/{pid}/files?kind=manuscript`：上传独立 DOCX。
-- `POST /api/projects/{pid}/jobs`：`{"kind":"layout","file_id":"…","template":"original"}`。
-- `GET /api/projects/{pid}/files/{fid}/exports`：该输入文件的导出历史。
-- `GET /api/projects/{pid}/exports/{eid}/{docx|pdf|json}`：下载某版本。
-- PDF 地址加 `?preview=true` 返回 inline，可由同源页面嵌入。
+[用例与预期数据](../tests/fixtures/layout_e2e/manuscripts.json)生成三份 DOCX。每份稿件都使用 JCST 出版版、JCST 投稿版和 IEEE Access，每个组合默认在独立工作区运行两次。
 
-下载和查询始终验证项目归属。PDF 不可用时不会提供损坏的下载链接。
+| 稿件 | 覆盖点 |
+| --- | --- |
+| `numeric.docx` | 数字引文乱序、重复引文、未引用文献、二级标题 |
+| `objects.docx` | 非引文数字向量、真实引文、表格单元格、嵌入图片、中英混排、图表题注 |
+| `multipage.docx` | 作者年份引文、数字引文、40 个连续检查点、跨栏跨页、结论和参考文献 |
 
-## 后续实施顺序
+### 运行
 
-1. **第一个官方预设流程已接通**：IEEE Access，详细范围见下节。复杂对象和未完成文献核验进入草稿检查清单。
-2. **项目文献库**：文献实体、正文引用标识、原始条目、字段来源和人工确认保护；Agent 只对歧义部分提出结构化候选。添加待审查列表和修改记录。
-3. **文献补全和引用渲染**：按 DOI 等检索元数据，缓存结果；唯一匹配自动补全，歧义交用户。引用使用实体标识关联，最终编号和参考文献按模板统一生成。每次导出冻结文献快照。
-4. **自定义版式**：JCST 第二个官方预设已接通；后续开放从官方预设复制和调整字号、字体、分栏、引文样式。
+安装项目依赖，准备已登录的 Codex 或 CodeBuddy CLI、LibreOffice Writer、Poppler 的 `pdftoppm` 和 `pdftotext`，并安装可显示英文和简体中文的字体。同一轮验收使用同一套 LibreOffice、Poppler 和字体环境。为模型对比指定 `--agent` 和 `--model`。
 
-每阶段沿用串行任务进度、版本保存与检查面板。实现前核实官方模板细节，不将普通双栏布局标记为官方投稿格式。
+```bash
+PYTHONPATH=. .venv/bin/python scripts/test_live_layout.py run \
+  --agent codex --output "build/layout-e2e-$(date +%Y%m%d-%H%M%S)"
+```
 
-## 第二阶段：IEEE Access 投稿排版草稿
+[测试入口](../scripts/test_live_layout.py)通过 v2 API 创建项目、上传稿件、提交排版任务、轮询结果、验证预览和下载产物。每次运行保存原稿、DOCX、PDF、产品清单、排版报告和待审核版本记录。重复传入 `--case` 或 `--template` 可选择矩阵的子集。`--repeat 1` 适合快速检查单次排版，稳定性记为 `not_measured`。`--workers` 控制并发。
 
-来源为 [官方投稿页](https://ieeeaccess.ieee.org/authors/submission-guidelines/) 提供的 [Access-Template-2024.docx](https://ieeeaccess.ieee.org/wp-content/uploads/2025/08/Access-Template-2024.docx)。模板内部日期为 2024 年 4 月；2026-09-16 核实该文件仍由投稿页链接。记录文件 SHA-256，规则版本为 `2024.04-r1`。
+### 数据与视觉验收
 
-`scripts/extract_access_template.py` 从官方文件提取格式属性，不包含示例正文、标识、DOI 或出版日期占位符。`transmux/templates/ieee-access.json` 随包发布，运行时无需联网。官方模板用于稿件准备；应用只分发提取的格式规则，不分发示例稿件，也不代表 IEEE 认证。
+1. 查阅 `data-report.json` 和各组合的 `checks.json`。数据检查覆盖原稿与产物摘要、正文和资源保留、引文与参考文献、模板样式、字号、分节参数、审核状态、PDF 尺寸和文字坐标。图表样稿使用末行单元格定位下边线，要求检测区间的像素覆盖率至少为 95%。重复运行使用逐页 PNG 摘要比较实际页面。
+2. 打开 `gallery.html` 并逐页放大检查。核对前置区和标题层级、双栏和跨页阅读顺序、图表边界和题注、行内及上标引文、参考文献斜体、中文字符、裁切和重叠。相同页图按摘要共用一条视觉记录，差异页分别检查。
+3. 在 `visual-review.json` 填写 `reviewer`，并为每个页图填写 `status`（`passed` 或 `failed`）和 `notes`。执行下方命令生成 `acceptance.json`。数据、已测稳定性和视觉都通过时，综合验收返回 0。
 
-### 已实现
+```bash
+PYTHONPATH=. .venv/bin/python scripts/test_live_layout.py review build/layout-e2e-本次目录
+```
 
-- 提取并应用官方模板的版心：页面 11520 × 15660 twips，左右边距各 740 twips；前置信息单栏、正文双栏，栏距 400 twips。
-- 标题、作者、机构、摘要、关键词、正文、三级标题、图题、表题、参考文献及作者简介使用各自样式。标题为 Helvetica 22 pt，正文为 Times New Roman 10 pt；服务器缺少字体时 PDF 渲染器可能替代。
-- 保留原来的正文、引用、编号、强调、公式、表格、图片及文件关系。只改 `word/document.xml` 和 `word/styles.xml`，其他 ZIP 项保持原始字节。内容签名忽略排版属性，但保留文字、对象、字段和关系标识，检测意外改写。
-- 保留原有列表的直接编号及样式继承编号；本阶段不新增、重排标题编号或文献编号。
-- 采用稳定于同一输入快照的文档块 ID，前端可修正段落类型。使用输入 SHA-256 防止把旧结构修正应用到变化后的稿件。
-- 有缺失、推测结构或复杂对象时给出带文档块位置与文字片段的检查项。类型修正只影响下一次生成，历史版本保持原样。
-- 输入快照保存为该导出目录中的 `input.docx`，输出为 `document.docx`；检查记录存储规则来源、输入/输出摘要、结构和检查结果。
-- 文献核验尚未实现，因此 IEEE Access 输出始终为 `draft`，任务状态为 `needs_attention`。DOCX/PDF 可下载，不能解释为自动通过全部投稿要求。
+`recheck` 可从归档产物和该轮预期数据重新执行数据检查、重新生成页图和矩阵报告。页图摘要相同的视觉记录会保留。重新执行 `review` 生成综合结论。
 
-### 当前边界
+### 扩展版式与样稿
 
-结构识别依据显式 Word 样式和摘要/参考文献等标签，无法确定的前置信息不推测作者姓名；用户通过“文档结构”修正。当前不调用 Agent 识别文献或补写稿件内容。
-
-复杂表格、浮动图、公式保留原对象与尺寸并标记检查，尚不自动解决跨栏布局；页眉、页脚、脚注保留原稿样式。当前不把作者年份制引用自动变为数字引用，不自动核验或重写参考文献条目、补充作者简介，亦不保证投稿合规。
-
-新增 API：`GET /api/projects/{pid}/files/{fid}/structure` 返回块类型和输入摘要。模板任务提交 `template: "ieee-access"`、`source_sha256`，可选 `roles: {"b00002":"authors"}`。未读取输入结构时拒绝提交该模板任务。
-
-
-## JCST 出版排版草稿与全窗口工作区
-
-2026-09-16 核对 [SciOpen 的 JCST 官方作者页](https://www.sciopen.com/journal/join_journal/submission_guidelines?id=1574306362798288898&issn=1000-9000) 提供的 `JCST Publish Template (Word).docx`。文件内部修改日期为 2022-06-28，规则版本 `2022.06-r1`，同时记录源文件 SHA-256。JCST 区分 Submit 和 Publish 模板，本次实现的是 **Publish 出版排版草稿**，不代表投稿审稿模板。
-
-`scripts/extract_jcst_template.py` 提取代表段落的继承及直接段落属性、版心和栏数；字号、字体按官方文件的明确标注整理。该模板含大量通用样式及直接格式，不能仅按 Word 样式名称映射。图题按模板文字明确指定的 10 pt（其样例运行格式存在继承差异）；不复制示例正文、页眉、基金、作者、出版时间或文献。规则在 `transmux/templates/jcst.json` 中随包发布，无需 Agent 或运行时联网。
-
-- 纸张 11907 × 16840 twips（约 A4），上边距 1474、下边距 765、左右边距 839 twips。前置信息单栏，正文双栏，栏距 421 twips。
-- Times New Roman：标题 16 pt 加粗，作者/机构/摘要/关键词/正文/参考文献 12 pt，图题与表题 10 pt。机构和三级标题斜体；正文 1.5 倍行距。中文字符字体为模板指定的宋体，渲染器可能替代缺失字体。
-- 复用结构类型修正、输入 SHA-256 校验、内容/资源保留、独立导出版本和检查记录流程。API 使用 `template: "jcst"`，同样必须提供 `source_sha256`。
-- 引文及参考文献的内容、编号、局部强调沿用原稿；不自动把作者年份引用转换成方括号数字，也不核验元数据。复杂对象和页眉页脚的处理边界与 IEEE Access 相同，因此导出仍标为草稿。
-- 全窗口面板提供“PDF 预览 / 文档结构 · 可修正 / 检查结果”。结构列表不再限制为 320px，段落片段最多显示接口提供的 600 字符；类型选择、标签切换保留本次修改。切换标签不会重新请求或重载 PDF。默认仍为保留原格式。
-
-
-## 第三阶段：v2 语义排版与引文处理
-
-`transmux/semantic_layout.py` 负责有界分批识别、原文锚点验证和确定性文献重排；`layout.py` 将其结果交给原 OOXML 模板渲染器。Agent 不生成整份 DOCX，也不自由改写正文。语义计划保存源文件 SHA-256、角色、参考文献字段、逐字锚点、位置和引用 ID；变更源文件、未知 ID、重叠/不存在的锚点均被拒绝。引用编号由程序按首次出现顺序统一生成，未引用文献按用户要求保留在末尾；数字范围、重复引用和多段文献条目均有测试。
-
-期刊格式同时内置段落版式和引文规则：JCST 采用上标方括号数字，IEEE Access 采用行内方括号数字；参考文献已有元数据按对应期刊字段顺序和标点渲染，刊名可识别时使用斜体。数据缺失或无法完整覆盖原条目时保留原文呈现并报告，不凭模型记忆补充信息。当前没有接入外部文献检索。
-
-新增 `jcst-submit` 来自 [JCST 官方作者页](https://www.sciopen.com/journal/join_journal/submission_guidelines?id=1574306362798288898&issn=1000-9000) 的 Submit Word 模板，保留已有 `jcst` 出版版。官方页面明确区分投稿与录用后出版模板。官方 `.doc` 经 LibreOffice 转成 DOCX 后，脚本 `scripts/extract_jcst_submit_template.py` 提取主体版式，存储原始与转换后文件摘要；作者、机构等投稿样本未提供的附加角色沿用已有 Publish 样式，模板元数据明确记录这一点，不添加或删除作者内容。IEEE Access 来源仍为 [官方投稿页](https://ieeeaccess.ieee.org/authors/submission-guidelines/) 的 Word 模板。
-
-每次语义排版输出独立 `layout-report.md`，作为 `layout_report` 待审核产出展示。报告包含未引用文献数量与清单、新旧编号映射、锚点改写、未匹配锚点、保留原样条目和扫描范围。无法匹配的原数字引用标为 `[?原编号]`，以免旧编号误指向新列表。对正文以外的页眉页脚、脚注、尾注不声称完成引文核验。未引用文献的保留遵循本项目用户要求，报告提示投稿前按期刊规则再审核。
-
-“保留原格式”不进入语义引擎，仍保证 DOCX 字节不变。语义排版有待复核项时发布草稿和报告、任务标为需处理；生成成功不等于人工审核通过。
-
-### Word 字段范围修复（2026-10-09）
-
-参考文献编号在段落开头独立插入，保留该段内原有 HYPERLINK 动态字段。普通锚点替换只检查实际修改区间是否接触字段结果；同段其他位置存在字段不再导致整个任务拒绝。真正修改字段内部文字仍停止，以防更新字段后覆盖新编号。简单字段也按复杂参考条目保留。
-
-使用用户的测试文档-36ab42d1-ff89ddc9.docx 与失败任务保存的 Agent 识别结果回放完整 JCST 投稿排版、LibreOffice PDF 转换、产出登记流程，成功生成 DOCX/PDF/报告。校验字段指令与三个字段界定符保持不变，17 条参考文献全部保留，14 条无正文锚点；另有 5 条待人工核对的锚点。草稿仍提示缺少投稿标题、作者、机构、摘要、关键词，不伪造这些信息。
-
-作品标题保护：Agent 仅提取可替换的引用标记；程序额外保护与参考文献标题一致的文本、引号内标题和 entitled/titled 等引出的标题。识别缓存版本升为 3，旧计划在渲染时也校验。回归用例覆盖用户提供的 McCarthy-1956 句子，保留论文全名，只替换 see 后的标记。
-
-纯引文括号会整体规范化：`(see Author-Year)`、`(see [2])` → `[编号]`，保留句末标点；含额外解释的括号不整体删除。覆盖中英文括号、see also、参见/见及论文标题保护的回归用例。
+在 v2 注册版式后，在用例文件的 `templates` 中加入相同 ID，独立填写规则版本、纸张、分节起始类型、栏数与栏间距、字体字号和引文样式预期。在 `cases` 维护逐段内容、引文改写、编号顺序、复核项和页数范围。使用 `--suite` 可加载另一份用例和预期文件。先运行新增组合，再运行完整矩阵。

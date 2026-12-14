@@ -45,7 +45,7 @@ async function openLayout(fid) {
   $('layout-tab-structure').hidden = true;
   setLayoutPanel('preview');
   $('layout-structure-list').replaceChildren();
-  $('layout-template-note').textContent = '保留原格式，不修改排版或引文。';
+  $('layout-template-note').textContent = '沿用原稿排版与引文。';
   $('layout-source').textContent = file.name;
   $('layout-original').href = `/api/projects/${view.pid}/files/${fid}/download`;
   $('layout-version').innerHTML = '<option value="">读取导出历史…</option>';
@@ -136,7 +136,7 @@ function renderLayoutVersion() {
     if ($('layout-pdf').getAttribute('src') !== url) $('layout-pdf').src = url;
   } else {
     $('layout-pdf').removeAttribute('src');
-    $('layout-empty').textContent = '此版本已保留 DOCX，PDF 未生成。请查看“检查结果”。';
+    $('layout-empty').textContent = '可下载 DOCX。查看「检查结果」了解 PDF 转换状态。';
   }
   $('layout-checks').innerHTML = `<h3>${escapeHTML(manifest.template.name)}</h3><p>${manifest.pdf ? `PDF 已生成 · ${manifest.renderer.pages} 页` : 'PDF 需要处理'}</p>` + manifest.checks.map(check => `<p class="layout-check">✓ ${escapeHTML(check.message)}</p>`).join('') + manifest.issues.map(issue => `<p class="layout-issue">${escapeHTML(issue)}</p>`).join('') + `<p class="layout-note">${escapeHTML(manifest.notice)}</p>`;
   if (manifest.findings) {
@@ -200,7 +200,7 @@ $('layout-template').addEventListener('change', async () => {
   if (!view) return;
   const template = $('layout-template').value;
   const preset = template !== 'original';
-  $('layout-template-note').textContent = template === 'jcst' ? '使用 JCST 官方出版 Word 模板的格式规则。引文与编号暂沿用原稿，输出为待核对的出版排版草稿。' : preset ? '使用 IEEE Access 官方 2024 Word 模板的格式规则。引文与编号暂沿用原稿，输出为待核对的投稿草稿。' : '保留原格式，不修改排版或引文。';
+  $('layout-template-note').textContent = template === 'jcst' ? 'JCST 官方出版 Word 模板 · 引文和编号沿用原稿。' : preset ? 'IEEE Access 官方 2024 Word 模板 · 引文和编号沿用原稿。' : '沿用原稿排版与引文。';
   $('layout-tab-structure').hidden = !preset;
   if (!preset && view.panel === 'structure') setLayoutPanel('preview');
   refreshLayoutState();

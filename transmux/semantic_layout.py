@@ -501,6 +501,7 @@ def render(source, output, plan):
 def report(plan):
     refs = {r['id']: r for r in plan['references']}
     rows = ['# 语义排版与引文处理报告', '', f"模板：{TEMPLATES[plan['template']]['name']}",
+            "处理范围：正文、题注和表格。数据来源：原稿。按正文首次引用编号。",
             f"参考文献总数：{len(refs)}", f"已匹配正文锚点的文献：{len(refs)-len(plan['uncited'])}",
             f"**未找到锚点的参考文献：{len(plan['uncited'])}**（全部保留在参考文献末尾，保持原始相对顺序）",
             f"已重写锚点：{len(plan['anchors'])}；未匹配/歧义锚点记录：{len(plan['unresolved'])}", '',
@@ -513,5 +514,4 @@ def report(plan):
     rows += ['', '## 需复核项', '']
     rows += [f"- {r['paragraph']} · {r['quote']}：{r['reason']}" for r in plan['unresolved']]
     rows += ['- ' + issue for issue in plan['issues']]
-    rows += ['', '无法匹配的原数字引文标为 [?原编号]，避免与新编号混淆；自然语言歧义锚点保留原文。处理范围为主文档正文、题注及表格，不含页眉页脚、脚注和尾注。未使用外部检索补写元数据。参考文献编号由程序按正文首次出现位置生成；未匹配文献的保留是本任务要求，投稿前可按期刊要求再次审核。']
     return '\n\n'.join(rows)

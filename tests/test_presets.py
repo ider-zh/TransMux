@@ -1,12 +1,15 @@
 import hashlib
 import io
 import json
+from pathlib import Path
 from zipfile import ZipFile
 
 from docx import Document
 from docx.enum.section import WD_SECTION_START
+from docx.enum.style import WD_STYLE_TYPE
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
+from docx.shared import Inches, Pt
 from fastapi.testclient import TestClient
 import pytest
 
@@ -14,6 +17,43 @@ from transmux.app import create_app
 from transmux.presets import ACCESS, JCST, apply_access, apply_preset, content_signature, read_package, structure
 from test_comparison import wait_job
 from test_layout import fake_pdf, worker
+
+
+@pytest.mark.parametrize('template', ['jcst', 'jcst-submit', 'ieee-access'])
+def test_inline_picture_after_table_has_clearance(tmp_path, template):
+    source, output = tmp_path / 'input.docx', tmp_path / 'output.docx'
+    image = Path(__file__).parent / 'fixtures/layout_e2e/sensor.png'
+    doc = Document()
+    doc.add_paragraph('A Study with Embedded Images', 'Title')
+    doc.add_paragraph('1. Introduction', 'Heading 1')
+    base = doc.styles.add_style('Separated image base', WD_STYLE_TYPE.PARAGRAPH)
+    base.paragraph_format.space_before = Pt(5)
+    child = doc.styles.add_style('Separated image', WD_STYLE_TYPE.PARAGRAPH)
+    child.base_style = base
+
+    def picture():
+        paragraph = doc.add_paragraph()
+        paragraph.add_run().add_picture(str(image), width=Inches(2))
+        return paragraph
+
+    picture()
+    doc.add_table(rows=1, cols=1).cell(0, 0).text = 'First table'
+    picture().paragraph_format.space_before = Pt(0)
+    doc.add_table(rows=1, cols=1).cell(0, 0).text = 'Second table'
+    picture().style = child
+    doc.add_table(rows=1, cols=1).cell(0, 0).text = 'Third table'
+    picture().paragraph_format.space_before = Pt(7)
+    doc.save(source)
+    before = source.read_bytes()
+
+    apply_preset(source, output, template)
+
+    rendered = Document(output)
+    pictures = [p for p in rendered.paragraphs if p._p.xpath('.//wp:inline')]
+    assert [p.paragraph_format.space_before for p in pictures] == [None, Pt(1), None, Pt(7)]
+    assert pictures[2].style.base_style.paragraph_format.space_before == Pt(5)
+    assert content_signature(read_package(source)[0]) == content_signature(read_package(output)[0])
+    assert source.read_bytes() == before
 
 
 def article(path):
@@ -193,3 +233,31 @@ def test_jcst_geometry_typography_and_content_preservation(tmp_path):
     assert JCST['version'] == '2022.06-r1' and JCST['source_sha256']
     with pytest.raises(ValueError, match='文稿已变化'):
         apply_preset(source, output, 'jcst', {}, '0'*64)
+
+
+def test_double_column_scales_wide_inline_picture(tmp_path):
+    from docx.oxml.ns import qn
+    from docx.shared import Inches
+
+    source, output = tmp_path / 'wide.docx', tmp_path / 'formatted.docx'
+    image = Path(__file__).parent / 'fixtures/layout_e2e/sensor.png'
+    doc = Document()
+    doc.add_paragraph('Article title', 'Title')
+    doc.add_paragraph('Abstract: A test document.')
+    doc.add_paragraph().add_run().add_picture(str(image), width=Inches(5))
+    doc.add_paragraph('1. Introduction', 'Heading 1')
+    doc.add_paragraph().add_run().add_picture(str(image), width=Inches(5))
+    doc.add_paragraph('Body content.')
+    doc.save(source)
+
+    details = apply_preset(source, output, 'jcst-submit')
+    result = Document(output)
+    first, second = result.inline_shapes
+    assert first.width == doc.inline_shapes[0].width
+    section = result.sections[-1]
+    cols = section._sectPr.find(qn('w:cols'))
+    gap = int(cols.get(qn('w:space'))) * 635
+    column_width = (section.page_width - section.left_margin - section.right_margin - gap) // 2
+    assert column_width - 635 <= second.width <= column_width
+    assert abs(second.height / second.width - first.height / first.width) < 0.001
+    assert any(check['id'] == 'column_pictures' for check in details['checks'])

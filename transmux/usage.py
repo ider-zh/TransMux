@@ -8,7 +8,7 @@ PRICING = {
     'model': 'kimi-k3', 'currency': 'CNY', 'per_tokens': 1_000_000,
     'input': 20, 'cached_input': 2, 'output': 100,
     'checked_on': '2026-10-08', 'source': 'https://platform.kimi.com/docs/pricing/chat',
-    'note': '统一按 Kimi K3 估算，非实际账单；缓存写入按默认 5min 档归入普通输入，不计工具费用。',
+    'note': '缓存写入按默认 5 分钟档归入普通输入，估算范围为 Token 用量。',
 }
 FIELDS = ('input_tokens', 'cached_input_tokens', 'output_tokens')
 

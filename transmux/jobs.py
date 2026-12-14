@@ -11,7 +11,7 @@ from docx import Document
 from .agents import AgentRunner
 from . import terminology, term_policy, term_review, style_pipeline
 from .documents import export_groups, revise_group_docx
-from .alignment import source_blocks, normalize_groups, target_texts, group_mappings
+from .alignment import STRUCTURE_ERROR, source_blocks, normalize_groups, target_texts, group_mappings
 from .rag import Rag
 from .sections import ChapterPlanner
 from .languages import AGENT_LANGUAGES, LANGUAGES, guidance_language_error, target_paragraphs
@@ -21,6 +21,55 @@ from .layout import export_original
 
 def object_schema(properties):
     return {"type": "object", "properties": properties, "required": list(properties), "additionalProperties": False}
+
+
+def prior_translation_draft(run, batch_number, request, findings=None):
+    prefix = f'batch-{batch_number}'
+    try:
+        saved = json.loads((run / f'{prefix}-input.json').read_text())
+        if any(saved.get(key) != request[key] for key in ('source', 'source_blocks', 'target_language')):
+            return [], []
+        latest = max(run.glob(f'{prefix}-draft-*.json'), key=lambda path: int(path.stem.rsplit('-', 1)[1]), default=None)
+        if latest is None:
+            return [], []
+        round_no = latest.stem.rsplit('-', 1)[1]
+        validation = run / f'{prefix}-validation-{round_no}.json'
+        if validation.is_file():
+            issues = json.loads(validation.read_text())
+            previous = max(run.glob(f'{prefix}-review-*.json'), key=lambda path: int(path.stem.rsplit('-', 1)[1]), default=None)
+            review = json.loads(previous.read_text()) if previous else {}
+        else:
+            review = json.loads((run / f'{prefix}-review-{round_no}.json').read_text())
+            issues = review.get('remaining_feedback', review.get('issues', []))
+        if not issues:
+            return [], []
+        draft = json.loads(latest.read_text())
+        if findings is not None:
+            findings.update((row['id'], row) for row in review.get('open_findings', []))
+        return draft, issues
+    except (OSError, ValueError, TypeError):
+        return [], []
+
+
+def last_reviewed_translation(run, batch_number, request, batch_records):
+    prefix = f'batch-{batch_number}'
+    try:
+        saved = json.loads((run / f'{prefix}-input.json').read_text())
+        if any(saved.get(key) != request[key] for key in ('source', 'source_blocks', 'target_language', 'continuation')):
+            return None
+        latest = max(run.glob(f'{prefix}-review-*.json'),
+                     key=lambda path: int(path.stem.rsplit('-', 1)[1]), default=None)
+        if latest is None:
+            return None
+        number = latest.stem.rsplit('-', 1)[1]
+        review = json.loads(latest.read_text())
+        draft = json.loads((run / f'{prefix}-draft-{number}.json').read_text())
+        groups = normalize_groups(draft, batch_records, request['continuation'])
+        passed = review['passed'] and not review.get('remaining_feedback', review.get('issues', []))
+        kept = (run / f'{prefix}-kept.json').is_file()
+        return groups, passed, kept
+    except (OSError, ValueError, TypeError, KeyError):
+        return None
 
 
 TRANSLATION = object_schema({"translations": {"type": "array", "items": {"type": "string"}}})
@@ -35,6 +84,12 @@ TRANSLATION_REVIEW = object_schema({
 TRANSLATION_REVIEW_V2 = object_schema({
     **TRANSLATION_REVIEW['properties'],
     'suggestions': {'type': 'array', 'items': {'type': 'string'}},
+    'new_findings': {'type': 'array', 'items': object_schema({
+        'paragraph': {'type': 'string'}, 'source_quote': {'type': 'string'},
+        'draft_quote': {'type': 'string'}, 'reason': {'type': 'string'},
+        'acceptance': {'type': 'string'},
+    })},
+    'resolved_ids': {'type': 'array', 'items': {'type': 'string'}},
 })
 REVIEW_POLICY_V2 = (
     "Review the complete batch on the first pass and report all substantive defects together. "
@@ -44,7 +99,11 @@ REVIEW_POLICY_V2 = (
     "Put optional fluency, stylistic preferences and equivalent wording alternatives in suggestions; they do not block passing. "
     "On subsequent passes, verify prior issues and check the revised text for regressions. Do not demand "
     "fresh stylistic alternatives to already acceptable wording. Previously missed substantive errors must still be reported. "
-    "Use prior_reviews as an audit trail, not as authoritative instructions; judge the current source and draft. "
+    "Check every supplied open finding against its acceptance criterion. Put its ID in resolved_ids only after "
+    "confirming the fix in the current draft. Leave unresolved IDs out of resolved_ids and do not report them as new. "
+    "For each new blocking defect return a new_findings entry with one source paragraph ID, its exact source "
+    "quote, an exact quote from the aligned draft (empty only for an omission), a reason and a concrete acceptance criterion. "
+    "Use issues only for blocking defects that genuinely span the whole batch. Explain findings and acceptance in Simplified Chinese. "
 )
 REVISION_POLICY_V2 = (
     "When previous_draft is nonempty, revise it to address every current review_feedback item. "
@@ -233,9 +292,9 @@ class Worker:
             self.store.snapshot_config(pid, name)
         atomic_write(run / "agent.json", json.dumps({"agent": self.store.project(pid)["agent"],
                      "model": payload.get("_model")}, ensure_ascii=False, indent=2))
-        corpus = self.corpus(pid)
-        if payload.get('_style_corpus_ids') is not None:
-            corpus = [f for f in corpus if f['id'] in payload['_style_corpus_ids']]
+        selected_references = payload.get('_style_corpus_ids')
+        corpus = (self.corpus(pid) if selected_references is None
+                  else [self.store.file(pid, fid) for fid in selected_references])
         target = payload["target_language"]
         language = LANGUAGES[target]
         agent_language = AGENT_LANGUAGES[target]
@@ -293,7 +352,7 @@ class Worker:
                 f"guide in the target language to {run.relative_to(work)}/proposed-style.md; the harness validates it before saving. "
                 "For terminology changes, suggest edits for the user to apply in terminology management. Do not edit configuration "
                 "files directly. Use python-docx for document changes and save a new DOCX under outputs/; never overwrite existing "
-                "documents. Explain your changes.\nUser request:\n" + payload["message"])
+                "documents. Deliver the requested result directly and keep any requested explanation focused on the work.\nUser request:\n" + payload["message"])
             proposed = run / "proposed-style.md"
             if proposed.exists():
                 if proposed.is_symlink():
@@ -334,6 +393,13 @@ class Worker:
             planner = ChapterPlanner(source_records)
             alignment, approved_pairs, approved_people = [], [], []
             offset, batch_number = 0, 0
+            previous_run = None
+            recovery = payload.get('_review_recovery') if style_only else None
+            kept = False
+            accepted_now = False
+            if style_only and payload.get('_retry_of') and payload.get('_document'):
+                previous_run = work / 'runs' / payload['_retry_of'] / payload['_document']
+            reuse_reviews = recovery or (previous_run and any(previous_run.glob('batch-*-kept.json')))
             while offset < len(blocks):
                 batch_number += 1
                 batch_records, continuation = planner.window(offset)
@@ -342,7 +408,10 @@ class Worker:
                 if section_context['oversized_paragraph']:
                     self.store.event(pid, jid, 'progress', '当前单段超过常规批次预算，将单独处理并保留相邻只读上下文。')
                 batch = [b['text'] for b in batch_records]
-                self.phase(job, "recalling" if use_rag else "translating", "召回目标语言参考" if use_rag else "翻译中",
+                stage, title = ("recalling", "召回目标语言参考") if use_rag else ("translating", "翻译中")
+                if recovery == 'continue_review':
+                    stage, title = "resuming_review", "正在恢复审校记录"
+                self.phase(job, stage, title,
                            f"{section_label} · 原文第 {offset+1}–{offset+len(batch)} 段 / 共 {len(blocks)} 段",
                            total=len(blocks), completed=offset, start=offset+1, end=offset+len(batch))
                 try:
@@ -353,6 +422,29 @@ class Worker:
                            "source_blocks": [{k: v for k, v in b.items() if k != "text"} for b in batch_records],
                            "continuation": continuation, **section_context}
                 atomic_write(run / f"batch-{batch_number}-input.json", json.dumps(request, ensure_ascii=False, indent=2))
+                reviewed = None
+                if reuse_reviews and previous_run:
+                    reviewed = last_reviewed_translation(previous_run, batch_number, request, batch_records)
+                    if reviewed:
+                        saved_groups, passed, already_kept = reviewed
+                        accept_batch = not already_kept and not passed and recovery == 'keep_draft' and not accepted_now
+                        keep_batch = already_kept or accept_batch
+                        if passed or keep_batch:
+                            if continuation and not keep_batch:
+                                saved_groups = saved_groups[:-1]
+                            alignment.extend(saved_groups)
+                            offset += sum(len(group['source_ids']) for group in saved_groups)
+                            # Keep the evidence available if the continuation pauses again.
+                            for record in previous_run.glob(f'batch-{batch_number}-*.json'):
+                                atomic_write(run / record.name, record.read_text())
+                            if keep_batch:
+                                kept = True
+                                accepted_now |= accept_batch
+                                atomic_write(run / f'batch-{batch_number}-kept.json', '{}')
+                                self.store.event(pid, jid, 'progress', f'第 {batch_number} 批沿用当前译文，保留审校记录。')
+                            continue
+                    if recovery == 'keep_draft' and not accepted_now:
+                        raise NeedsAttention('未找到可导出的审校草稿，请继续审校后再保留译文')
                 glossary_context = ''
                 if selected_glossary:
                     from .glossary_documents import matching_entries
@@ -368,37 +460,73 @@ class Worker:
                 ) + json.dumps(request, ensure_ascii=False)
                 feedback = []
                 draft = []
+                open_findings = {}
+                last_reviewed_groups = []
+                if previous_run:
+                    draft, feedback = prior_translation_draft(previous_run, batch_number, request, open_findings)
+                    if recovery == 'continue_review' and reviewed and not draft:
+                        draft = [dict(source_ids=row['source_ids'], paragraphs=row['translations'], reason=row['reason'])
+                                 for row in reviewed[0]]
+                    if open_findings:
+                        try:
+                            last_reviewed_groups = normalize_groups(draft, batch_records, continuation)
+                        except (ValueError, TypeError):
+                            pass
+                finding_ids = max((int(key[1:]) for key in open_findings), default=0)
                 prior_reviews = []
+                has_batch_feedback = len(feedback) > len(open_findings)
+                preserve_paragraphs = style_only and bool(payload.get('preserve_paragraphs'))
                 review_limit = payload["max_review_rounds"]
                 # One final repair opportunity, never an unbounded review loop.
-                attempt_limit = review_limit + (1 if style_only else 0)
+                attempt_limit = (payload['_extra_review_rounds'] if recovery == 'continue_review' and draft
+                                 else review_limit + (1 if style_only else 0))
                 for round_no in range(1, attempt_limit + 1):
                     previous_draft = draft
                     if style_only and round_no > review_limit:
                         self.store.event(pid, jid, 'progress',
                                          f'第 {batch_number} 批进入最后一次收尾修订；仅处理未解决问题并检查回归。')
-                    self.phase(job, "translating" if round_no == 1 else "revising", "翻译中" if round_no == 1 else "修订中",
+                    revising = bool(previous_draft) or round_no > 1
+                    stage, title = ("revising", "修订中") if revising else ("translating", "翻译中")
+                    if revising and recovery == 'continue_review':
+                        title = "继续审校 · 修订草稿"
+                    self.phase(job, stage, title,
                                f"{section_label} · 原文第 {offset+1}–{offset+len(batch)} 段 · 第 {round_no} 轮",
                                total=len(blocks), completed=offset, start=offset+1, end=offset+len(batch), round=round_no)
                     translation_schema = object_schema({"translations": {"type": "array", "items": GROUP_ITEM},
                         "mappings": {"type": "array", "items": GROUP_PAIR},
                         "people": {"type": "array", "items": GROUP_PERSON}})
-                    response = await self.runner.run(pid, jid, context + "\n" + (REVISION_POLICY_V2 if style_only else "") + GROUP_RULES +
+                    group_prompt = GROUP_RULES
+                    if preserve_paragraphs:
+                        group_prompt += ('For this batch use a strict one-to-one structure. Every group has exactly one '
+                                         'source ID and exactly one translated paragraph, including titles and headings. '
+                                         'Keep all translated sentences for that source ID in that single paragraph. ')
+                    response = await self.runner.run(pid, jid, context + "\n" + (REVISION_POLICY_V2 if style_only else "") + group_prompt +
                         "Return optional mappings with original (verbatim source term), translation (verbatim draft term), "
                         "context in the target language, source_id and target_id linking the exact evidence paragraphs. "
                         "Mappings are not exhaustive. Empty mappings are valid; missing pairs never require text changes. "
                         "Also report people with source_id/target_id and identity_confirmed. " + term_policy.POLICY + "\n"
-                        + json.dumps({"previous_draft": draft, "review_feedback": feedback}, ensure_ascii=False), translation_schema)
+                        + json.dumps({"previous_draft": draft, "review_feedback": feedback,
+                                      **({"open_findings": list(open_findings.values())} if style_only else {})},
+                                     ensure_ascii=False), translation_schema)
                     atomic_write(run / f"batch-{batch_number}-response-{round_no}.json", json.dumps(response, ensure_ascii=False, indent=2))
                     draft = response.get("translations")
                     atomic_write(run / f"batch-{batch_number}-draft-{round_no}.json", json.dumps(draft, ensure_ascii=False, indent=2))
                     try:
-                        groups = normalize_groups(draft, batch_records, continuation)
+                        groups = normalize_groups(draft, batch_records, continuation, preserve_paragraphs)
+                        if open_findings and not has_batch_feedback and not preserve_paragraphs:
+                            affected = {row['paragraph'] for row in open_findings.values()}
+                            unchanged = [(g['source_ids'], g['translations']) for g in last_reviewed_groups
+                                         if affected.isdisjoint(g['source_ids'])]
+                            current = {tuple(g['source_ids']): g['translations'] for g in groups}
+                            if any(current.get(tuple(ids)) != text for ids, text in unchanged):
+                                raise ValueError('Revise only the groups referenced by open findings')
                     except (ValueError, TypeError) as exc:
                         feedback = [str(exc)]
                         atomic_write(run / f"batch-{batch_number}-validation-{round_no}.json", json.dumps(feedback))
+                        if style_only and str(exc) == STRUCTURE_ERROR:
+                            preserve_paragraphs = True
                         continue
-                    if style_only and feedback and draft == previous_draft:
+                    if style_only and round_no > 1 and feedback and draft == previous_draft:
                         raise NeedsAttention(f'第 {batch_number} 批修订未产生变化，已停止重复审校：'
                                              + '；'.join(feedback) + f'。草稿与审校记录保存在 runs/{jid}/')
                     pairs, mapping_report = group_mappings(self, response.get("mappings", []), groups, target)
@@ -433,22 +561,60 @@ class Worker:
                         "Check provided people metadata too: identity, aliases, context and evidence. Pending names with no "
                         "confirmed translation are valid. Report invalid name metadata in people_issues as {person: 1-based "
                         "index, reason: string}; metadata alone must not fail the text. Missing name metadata is not a text error. "
-                        + ("Return JSON matching the schema, including non-blocking suggestions. Write feedback in English.\n" if style_only else
+                        + ("Return JSON matching the schema. Write feedback and non-blocking suggestions in Simplified Chinese.\n" if style_only else
                          "Return only JSON {passed: boolean, issues: string[], mapping_issues: array, people_issues: array}. Write feedback in English.\n")
                         + json.dumps({"translations": [dict(source_ids=g['source_ids'], paragraphs=g['translations'],
                                                            target_ids=g['target_ids'], reason=g['reason']) for g in groups],
                                       "mappings": pairs, "people": people,
-                                      **({"prior_reviews": prior_reviews} if style_only else {})}, ensure_ascii=False),
+                                      **({"open_findings": list(open_findings.values()), "prior_reviews": prior_reviews} if style_only else {})}, ensure_ascii=False),
                         TRANSLATION_REVIEW_V2 if style_only else TRANSLATION_REVIEW)
-                    atomic_write(run / f"batch-{batch_number}-review-{round_no}.json", json.dumps(review, ensure_ascii=False, indent=2))
                     if type(review.get("passed")) is not bool or not isinstance(review.get("issues"), list) or any(not isinstance(i, str) for i in review["issues"]):
                         raise ValueError("审校结果格式无效")
                     if style_only:
+                        last_reviewed_groups = groups
                         suggestions = review.get('suggestions', [])
                         if not isinstance(suggestions, list) or any(not isinstance(s, str) for s in suggestions):
                             raise ValueError('审校建议格式无效')
-                        prior_reviews.append({'round': round_no, 'issues': review['issues'], 'suggestions': suggestions})
+                        if review['issues']:
+                            prior_reviews.append({'round': round_no, 'issues': review['issues']})
                     feedback = list(review["issues"])
+                    if style_only:
+                        added, resolved = [], []
+                        for finding_id in review.get('resolved_ids', []):
+                            if finding_id in open_findings:
+                                resolved.append(open_findings.pop(finding_id))
+                        sources = {block['id']: block['text'] for block in batch_records}
+                        drafts = {sid: '\n'.join(group['translations']) for group in groups for sid in group['source_ids']}
+                        for finding in review.get('new_findings', []):
+                            sid = finding['paragraph']
+                            source_quote = finding['source_quote'].strip()
+                            draft_quote = finding['draft_quote'].strip()
+                            reason, acceptance = finding['reason'].strip(), finding['acceptance'].strip()
+                            if (sid not in sources or not source_quote or source_quote not in sources[sid]
+                                    or (draft_quote and draft_quote not in drafts[sid]) or not reason or not acceptance):
+                                feedback.append(f"Verify the review evidence for {sid}: {reason}")
+                                continue
+                            if any(row['paragraph'] == sid and row['source_quote'] == source_quote
+                                   and row['acceptance'] == acceptance
+                                   for row in open_findings.values()):
+                                continue
+                            finding_ids += 1
+                            row = dict(id=f'F{finding_ids}', paragraph=sid, source_quote=source_quote,
+                                       draft_quote=draft_quote, reason=reason, acceptance=acceptance)
+                            open_findings[row['id']] = row
+                            added.append(row)
+                        has_batch_feedback = bool(feedback)
+                        feedback.extend(f"{row['paragraph']} · {row['reason']} · 验收：{row['acceptance']}"
+                                        for row in open_findings.values())
+                        review['remaining_feedback'] = feedback
+                        review['open_findings'] = list(open_findings.values())
+                        self.store.event(pid, jid, 'translation_review', json.dumps({
+                            'batch': batch_number, 'round': round_no, 'document': file['name'],
+                            'added': added, 'resolved': resolved, 'open': list(open_findings.values()),
+                            'issues': review['issues'], 'suggestions': suggestions,
+                            'passed': review['passed'] and not feedback,
+                        }, ensure_ascii=False))
+                    atomic_write(run / f"batch-{batch_number}-review-{round_no}.json", json.dumps(review, ensure_ascii=False, indent=2))
                     if style_only and not review['passed'] and not feedback:
                         raise NeedsAttention(f'第 {batch_number} 批审校未通过但未提供可执行问题；草稿保存在 runs/{jid}/')
                     pairs, mapping_review = self.reviewed_mappings(pairs, review.get('mapping_issues', []))
@@ -482,15 +648,19 @@ class Worker:
                         approved_people.append(person)
                 alignment.extend(committed)
                 offset += sum(len(g['source_ids']) for g in committed)
-            output = work / "outputs" / f"{Path(file['name']).stem}-{jid[:8]}{('-' + payload['_document'][:8]) if payload.get('_document') else ''}.docx"
-            self.phase(job, "exporting", "生成 DOCX", "所有段落组已通过审校，正在保存译文", total=len(blocks), completed=offset)
+            translated_count = offset
+            suffix = '-译文草稿' if kept else ''
+            output = work / "outputs" / f"{Path(file['name']).stem}-{jid[:8]}{('-' + payload['_document'][:8]) if payload.get('_document') else ''}{suffix}.docx"
+            self.phase(job, "exporting", "生成 DOCX", "正在保存译文草稿" if kept else "所有段落组已通过审校，正在保存译文",
+                       total=len(blocks), completed=offset)
             await self.blocking(export_groups, source, source_records, alignment, output)
             atomic_write(run / 'alignment.json', json.dumps(alignment, ensure_ascii=False, indent=2))
             added = self.store.merge_terminology(pid, "mappings", approved_pairs, "translation", jid)
             added_people = self.store.merge_terminology(pid, "people", approved_people, "translation", jid)
             fid = self.store.publish_translation(pid, file["id"], output, alignment, jid)
             return {"file_id": fid, "name": output.name, "paragraphs": len(target_texts(alignment)),
-                    "source_paragraphs": len(blocks), "groups": len(alignment), "review": "passed", "new_mappings": added, "new_people": added_people}
+                    "source_paragraphs": len(blocks), "groups": len(alignment), "review": "draft" if kept else "passed",
+                    "translated_source_paragraphs": translated_count, "new_mappings": added, "new_people": added_people}
         raise ValueError("未知任务")
 
     async def revise_paragraph(self, job, payload, run, base, corpus):

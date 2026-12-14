@@ -61,6 +61,22 @@ def finished(client, pid, jid):
     raise AssertionError('job did not finish')
 
 
+def test_invalid_docx_upload_returns_actionable_error(tmp_path):
+    store = WorkspaceStore(tmp_path)
+    pid = store.create_project('Uploads', 'codex')['id']
+    uploads = store.workspace(pid) / 'sources'
+    store.db.close()
+
+    with TestClient(create_v2_app(tmp_path)) as client:
+        response = client.post(f'/api/projects/{pid}/attachments',
+                               files={'file': ('invalid.docx', b'not a Word document')})
+        assert response.status_code == 400
+        assert '另存为 DOCX' in response.json()['detail']
+        assert not list(uploads.iterdir())
+        assert client.get(f'/api/projects/{pid}/files').json() == []
+        upload(client, pid)
+
+
 def test_fresh_workspace_scope_fact_followup_and_versions(tmp_path, monkeypatch):
     monkeypatch.setattr('transmux.app.availability', lambda: [{'id': 'codex', 'available': True}, {'id': 'codebuddy', 'available': True}])
     runner = Runner()
@@ -111,7 +127,7 @@ def test_fresh_workspace_scope_fact_followup_and_versions(tmp_path, monkeypatch)
         assert client.get(f'/api/projects/{other}/files/{fid}/preview').status_code == 400
 
 
-def test_style_only_enrolls_selected_reference_and_caches_without_rag(tmp_path):
+def test_style_uses_selected_original_and_caches_without_rag(tmp_path):
     store = WorkspaceStore(tmp_path)
     pid = store.create_project('References', 'codex')['id']
     runner = Runner()
@@ -122,23 +138,76 @@ def test_style_only_enrolls_selected_reference_and_caches_without_rag(tmp_path):
         path.write_text(text)
         path.with_suffix('.txt.json').write_text(json.dumps([text]))
         ids.append(store.add_file(pid, path.name, 'source', path))
+        if name == 'selected':
+            # Other selectable artifacts such as published DOCX files lack upload sidecars.
+            path.with_suffix('.txt.json').unlink()
     async def run():
-        for _ in range(2):
+        for attempt in range(2):
             job = store.enqueue(pid, 'style', {'file_ids': [ids[0]], 'use_rag': False})
+            previous_calls = len(runner.calls)
             await worker.execute(job)
             result = store.rows('SELECT * FROM jobs WHERE id=?', (job['id'],))[0]
             assert result['state'] == 'succeeded', result
+            review = store.review(pid, json.loads(result['result'])['review_id'])
+            rule = json.loads(review['entries'])[0]
+            assert rule['evidence'][0]['file_id'] == ids[0]
+            assert rule['evidence'][0]['paragraph'] == 1
+            if attempt:
+                assert len(runner.calls) == previous_calls
+                plan_path = store.workspace(pid) / 'runs' / job['id'] / 'extraction-plan.json'
+                plan = json.loads(plan_path.read_text())
+                assert plan['cached_batches'] == plan['batches'] == 1
     asyncio.run(run())
     assert store.file(pid, ids[1])['kind'] == 'source'
     assert not any('unselected document' in call[2] for call in runner.calls)
+    for prompt in (call[2] for call in runner.calls if call[3] and
+                   {'observations', 'rules'} & call[3]['properties'].keys()):
+        assert 'argument progression' in prompt
+        assert 'Exclude editorial conventions such as personal-name spelling' in prompt
+        assert 'capitalization' in prompt
     assert not (store.workspace(pid) / 'rag').exists()
     assert len(list((store.workspace(pid) / 'style-cache').glob('*.json'))) > 0
-    references = worker.corpus(pid)
-    assert len(references) == 1
-    store.delete_corpus(pid, references[0]['id'])
     assert worker.corpus(pid) == []
+    assert list((store.workspace(pid) / 'corpus').iterdir()) == []
     assert store.download_path(pid, store.file(pid, ids[0])).is_file()
     store.db.close()
+    with TestClient(create_v2_app(tmp_path)) as client:
+        files = {file['id']: file for file in client.get(f'/api/projects/{pid}/files').json()}
+        assert files[ids[0]]['is_reference']
+        assert not files[ids[1]]['is_reference']
+
+
+def test_historical_style_reference_copy_is_hidden_but_downloadable(tmp_path):
+    store = WorkspaceStore(tmp_path)
+    pid = store.create_project('References', 'codex')['id']
+    work = store.workspace(pid)
+    text = 'The doctor works in a hospital. We describe each method clearly and avoid unsupported claims.'
+    source = work / 'sources' / 'reference.txt'
+    source.write_text(text)
+    original = store.add_file(pid, source.name, 'source', source)
+    copy = work / 'corpus' / (original + '.txt')
+    copy.write_text(text)
+    alias = store.add_file(pid, source.name, 'corpus', copy)
+    independent = work / 'corpus' / 'independent.txt'
+    independent.write_text('A separate reference.')
+    independent_id = store.add_file(pid, independent.name, 'corpus', independent)
+    store.db.close()
+
+    with TestClient(create_v2_app(tmp_path, lambda store: WorkspaceWorker(store, Runner()))) as client:
+        path = f'/api/projects/{pid}'
+        files = {file['id']: file for file in client.get(path + '/files').json()}
+        assert set(files) == {original, independent_id}
+        assert files[original]['is_reference']
+        assert files[independent_id]['is_reference']
+        assert client.get(path + f'/files/{alias}/download').text == text
+        assert client.get(path + f'/files/{alias}/preview').json()['content'] == text
+        assert client.delete(path + f'/files/{alias}').status_code == 400
+        job = client.post(path + '/messages', json={'kind': 'style', 'file_ids': [original, alias]}).json()
+        result = finished(client, pid, job['id'])
+        assert result['state'] == 'succeeded', result
+        plan = json.loads((work / 'runs' / job['id'] / 'extraction-plan.json').read_text())
+        assert plan['files'] == [{'id': original, 'name': source.name}]
+        assert copy.read_text() == text
 
 
 def test_citation_edits_do_not_rewrite_body_or_invent_metadata(tmp_path):
@@ -362,3 +431,130 @@ def test_translation_review_stops_unchanged_draft(tmp_path, monkeypatch):
         assert '修订未产生变化' in result['result']
         assert len(runner.calls) == 3  # do not pay for another review of identical text
         assert not any(f['kind'] == 'output' for f in client.get(f'/api/projects/{pid}/files').json())
+
+
+def test_translation_finding_survives_omitted_review_until_explicitly_resolved(tmp_path, monkeypatch):
+    monkeypatch.setattr('transmux.app.availability', lambda: [{'id': 'codex', 'available': True}])
+
+    class FindingRunner(Runner):
+        drafts = 0
+        reviews = 0
+
+        async def run_isolated(self, pid, jid, prompt, schema=None):
+            result = await super().run_isolated(pid, jid, prompt, schema)
+            if 'translations' in schema['properties']:
+                self.drafts += 1
+                if self.drafts > 1:
+                    assert 'Preserve the first motion' in prompt
+                result['translations'][0]['paragraphs'] = [f'Draft version {self.drafts}.']
+            if 'passed' in schema['properties']:
+                self.reviews += 1
+                result.update(passed=self.reviews > 1, suggestions=[], new_findings=[], resolved_ids=[])
+                if self.reviews == 1:
+                    result['new_findings'] = [{'paragraph': 'p000001', 'source_quote': 'Paris is in Germany.',
+                        'draft_quote': 'Draft version 1.', 'reason': 'The translation changes the meaning.',
+                        'acceptance': 'Preserve the first motion'}]
+                    result['issues'] = []
+                elif self.reviews == 3:
+                    result['resolved_ids'] = ['F1']
+            return result
+
+    runner = FindingRunner()
+    with TestClient(create_v2_app(tmp_path, lambda store: WorkspaceWorker(store, runner))) as client:
+        pid = client.post('/api/projects', json={'name': 'Tracked review', 'agent': 'codex'}).json()['id']
+        source = upload(client, pid)
+        task = client.post(f'/api/projects/{pid}/messages', json={'kind': 'translate', 'file_ids': [source['id']]}).json()
+        result = finished(client, pid, task['id'])
+        assert result['state'] == 'succeeded', result['result']
+        assert runner.reviews == 3
+        events = client.get(f'/api/projects/{pid}/events?kind=translation_review').json()
+        first, second, third = [json.loads(event['text']) for event in events]
+        assert first['added'][0]['id'] == second['open'][0]['id'] == third['resolved'][0]['id'] == 'F1'
+        assert not second['passed'] and third['passed']
+
+
+def test_continue_review_and_keep_current_draft(tmp_path, monkeypatch):
+    monkeypatch.setattr('transmux.app.availability', lambda: [{'id': 'codex', 'available': True}])
+
+    class UnresolvedRunner(Runner):
+        drafts = 0
+        reviews = 0
+
+        async def run_isolated(self, pid, jid, prompt, schema=None):
+            result = await super().run_isolated(pid, jid, prompt, schema)
+            if 'translations' in schema['properties']:
+                self.drafts += 1
+                result['translations'][0]['paragraphs'] = [f'Draft version {self.drafts}.']
+            if 'passed' in schema['properties']:
+                self.reviews += 1
+                result.update(passed=False, issues=['Preserve the original meaning.'], suggestions=[],
+                              new_findings=[], resolved_ids=[])
+            return result
+
+    runner = UnresolvedRunner()
+    with TestClient(create_v2_app(tmp_path, lambda store: WorkspaceWorker(store, runner))) as client:
+        pid = client.post('/api/projects', json={'name': 'Review decisions', 'agent': 'codex'}).json()['id']
+        path = f'/api/projects/{pid}'
+        source = upload(client, pid)
+        task = client.post(path + '/messages', json={'kind': 'translate', 'file_ids': [source['id']]}).json()
+        assert finished(client, pid, task['id'])['state'] == 'needs_attention'
+        assert runner.reviews == 4
+
+        continued = client.post(path + f'/jobs/{task["id"]}/resolve', json={'action': 'continue_review', 'rounds': 2})
+        jid = continued.raise_for_status().json()['job_id']
+        assert finished(client, pid, jid)['state'] == 'needs_attention'
+        assert runner.reviews == 6
+        phases = [json.loads(event['text']) for event in client.get(path + '/events?kind=phase').json()
+                  if event['job'] == jid]
+        assert not {'translate', 'translating'} & {phase['stage'] for phase in phases}
+        assert any(phase['title'] == '继续审校 · 修订草稿' for phase in phases)
+
+        kept = client.post(path + f'/jobs/{jid}/resolve', json={'action': 'keep_draft'})
+        result = finished(client, pid, kept.raise_for_status().json()['job_id'])
+        assert result['state'] == 'succeeded', result['result']
+        output = json.loads(result['result'])['documents'][0]
+        assert output['review'] == 'draft'
+        assert runner.drafts == runner.reviews == 6
+        response = client.get(path + f'/files/{output["file_id"]}/download').raise_for_status()
+        assert Document(io.BytesIO(response.content)).paragraphs[0].text == 'Draft version 6.'
+        assert any(row['file_id'] == output['file_id'] and row['status'] == 'pending'
+                   for row in client.get(path + '/reviews').json())
+
+
+def test_keep_translation_finishes_remaining_batches(tmp_path, monkeypatch):
+    monkeypatch.setattr('transmux.app.availability', lambda: [{'id': 'codex', 'available': True}])
+
+    class TwoBatchRunner(Runner):
+        drafts = 0
+
+        async def run_isolated(self, pid, jid, prompt, schema=None):
+            reply = await super().run_isolated(pid, jid, prompt, schema)
+            if 'translations' in schema['properties']:
+                self.drafts += 1
+                paragraph = 1 if self.drafts <= 4 else 2
+                reply['translations'] = [{'source_ids': [f'p{paragraph:06d}'],
+                                          'paragraphs': [f'Translated draft {self.drafts}.'], 'reason': ''}]
+            elif 'passed' in schema['properties']:
+                passed = self.drafts >= 5
+                reply.update(passed=passed, issues=[] if passed else ['Check the first chapter.'])
+            return reply
+
+    runner = TwoBatchRunner()
+    with TestClient(create_v2_app(tmp_path, lambda store: WorkspaceWorker(store, runner))) as client:
+        pid = client.post('/api/projects', json={'name': 'Keep and finish', 'agent': 'codex'}).json()['id']
+        path = f'/api/projects/{pid}'
+        source = client.post(path + '/attachments', files={
+            'file': ('chapters.md', '# Original chapter one\n# Original chapter two'),
+        }).raise_for_status().json()
+        task = client.post(path + '/messages', json={'kind': 'translate', 'file_ids': [source['id']]}).json()
+        assert finished(client, pid, task['id'])['state'] == 'needs_attention'
+        assert runner.drafts == 4
+        kept = client.post(path + f'/jobs/{task["id"]}/resolve', json={'action': 'keep_draft'}).raise_for_status().json()
+        result = finished(client, pid, kept['job_id'])
+        assert result['state'] == 'succeeded', result['result']
+        output = json.loads(result['result'])['documents'][0]
+        assert output['review'] == 'draft' and output['translated_source_paragraphs'] == 2
+        content = client.get(path + f'/files/{output["file_id"]}/download').raise_for_status().content
+        assert [p.text for p in Document(io.BytesIO(content)).paragraphs] == [
+            'Translated draft 4.', 'Translated draft 5.',
+        ]

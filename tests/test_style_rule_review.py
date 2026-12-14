@@ -11,7 +11,8 @@ def test_selected_rules_generate_markdown_and_preserve_evidence(tmp_path):
     pid = store.create_project('Rules', 'codex')['id']
     rules = [
         {'text': 'Use concise sentences.', 'evidence': [{'source': 'Reference.docx', 'paragraph': 2, 'quote': 'Short sentences improve clarity.'}]},
-        {'text': 'Prefer active voice.', 'evidence': [{'source': 'Reference.docx', 'paragraph': 4, 'quote': 'We evaluate the proposed method.'}]},
+        {'text': 'Prefer active voice.', 'explanation_zh': '优先用主动语态说明作者的行动。', 'evidence': [
+            {'source': 'Reference.docx', 'paragraph': 4, 'quote': 'We evaluate the proposed method.'}]},
     ]
     review = store.create_style_rules(pid, 'Style', rules)
     path = store.download_path(pid, store.file(pid, review['file_id']))
@@ -28,6 +29,8 @@ def test_selected_rules_generate_markdown_and_preserve_evidence(tmp_path):
         assert 'Prefer active voice.' in approved['content']
         assert 'Use concise sentences.' not in approved['content']
         entries = json.loads(approved['entries'])
+        assert entries[1]['explanation_zh'] == rules[1]['explanation_zh']
+        assert entries[1]['explanation_zh'] not in approved['content']
         assert entries[0]['selected'] is False and entries[1]['selected'] is True
         assert entries[1]['evidence'] == rules[1]['evidence']
         final = store.download_path(pid, store.file(pid, review['file_id']))
@@ -48,7 +51,7 @@ async def test_structured_revision_keeps_evidence_and_requires_new_selection(tmp
         {'source': 'reference.docx', 'paragraph': 3, 'quote': 'We report our results.'}]}])
     class Runner:
         async def run_isolated(self, pid, jid, prompt, schema):
-            return {'rules': [{'text': 'Prefer short, direct sentences.', 'evidence_ids': [1, 2]}]}
+            return {'rules': [{'text': 'Prefer short, direct sentences.', 'explanation_zh': '用简短直接的句子表达。', 'evidence_ids': [1, 2]}]}
     worker = WorkspaceWorker(store, Runner())
     payload = {'review_id': old['id'], 'message': 'Make the sentences direct.'}
     job = store.enqueue(pid, 'chat', payload)
@@ -56,6 +59,7 @@ async def test_structured_revision_keeps_evidence_and_requires_new_selection(tmp
     new = store.review(pid, result['review_id'])
     assert new['parent'] == old['id'] and new['status'] == 'pending'
     entries = json.loads(new['entries'])
+    assert entries[0]['explanation_zh'] == '用简短直接的句子表达。'
     assert entries[0]['evidence'][0]['source'] == 'reference.docx'
     assert entries[0]['evidence'][1]['quote'] == payload['message']
     assert new['content'] is None

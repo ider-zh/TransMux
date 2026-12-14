@@ -1,0 +1,147 @@
+{
+  "cases": {
+    "numeric": {
+      "paragraphs": [
+        ["title", "Stable Window Scheduling"],
+        ["authors", "Mira Vale and Robin Holt"],
+        ["affiliation", "Department of Computing, Northbridge Institute"],
+        ["abstract", "Abstract: We measure latency in a synthetic scheduling workload."],
+        ["keywords", "Keywords: scheduling, latency, reproducibility"],
+        ["heading1", "1. Introduction"],
+        ["body", "The queue model [9] precedes the calibration method [4]."],
+        ["heading2", "1.1. Calibration"],
+        ["body", "Delay measurements use the queue model [9] again."],
+        ["reference_heading", "References"]
+      ],
+      "reference_container": "Journal of Synthetic Systems",
+      "references": [
+        ["4", "R. Holt. Calibration Windows. Journal of Synthetic Systems, 2020, 4(2): 10-18."],
+        ["9", "M. Vale. Queue Models. Journal of Synthetic Systems, 2021, 5(1): 20-28."],
+        ["12", "S. Moss. Idle Sampling. Journal of Synthetic Systems, 2022, 6(3): 30-38."]
+      ],
+      "order": ["9", "4", "12"],
+      "uncited": ["12"],
+      "rewrites": [
+        ["The queue model [9] precedes the calibration method [4].", "The queue model [1] precedes the calibration method [2].", ["[1]", "[2]"]],
+        ["Delay measurements use the queue model [9] again.", "Delay measurements use the queue model [1] again.", ["[1]"]]
+      ],
+      "expected_findings": {
+        "jcst": ["missing_biography", "uncited_references"],
+        "jcst-submit": ["uncited_references"],
+        "ieee-access": ["heading_number", "missing_biography", "uncited_references"]
+      },
+      "pages": [1, 1]
+    },
+    "objects": {
+      "paragraphs": [
+        ["title", "Sensor Calibration Notes"],
+        ["authors", "Iris Reed and Noah Pike"],
+        ["affiliation", "Instrumentation Laboratory, Northbridge Institute"],
+        ["abstract", "Abstract: We compare synthetic sensor readings across two test conditions."],
+        ["keywords", "Keywords: calibration, sensors, measurement"],
+        ["heading1", "1. Measurement Setup"],
+        ["body", "The vector [3,7] stores two channel identifiers. The sampling procedure [7] uses both channels."],
+        ["table_caption", "Table 1. Calibration readings"],
+        ["table", [["Channel", "Reading"], ["North", "12.5"], ["South", "18.2"]]],
+        ["image", ""],
+        ["caption", "Fig. 1. Sensor response profile"],
+        ["body", "表格记录校准结果。"],
+        ["reference_heading", "References"]
+      ],
+      "reference_container": "Journal of Synthetic Systems",
+      "references": [
+        ["7", "I. Reed. Sensor Windows. Journal of Synthetic Systems, 2023, 7(1): 15-22."]
+      ],
+      "order": ["7"],
+      "uncited": [],
+      "rewrites": [
+        ["The vector [3,7] stores two channel identifiers. The sampling procedure [7] uses both channels.", "The vector [3,7] stores two channel identifiers. The sampling procedure [1] uses both channels.", ["[1]"]]
+      ],
+      "bottom_border_cells": ["South", "18.2"],
+      "expected_findings": {
+        "jcst": ["missing_biography", "complex_object", "complex_block"],
+        "jcst-submit": ["complex_object", "complex_block"],
+        "ieee-access": ["missing_biography", "complex_object", "complex_block"]
+      },
+      "pages": [1, 1]
+    },
+    "multipage": {
+      "paragraphs": [
+        ["title", "Distributed Replay Verification"],
+        ["authors", "Mira Vale and Eli Ford"],
+        ["affiliation", "Verification Laboratory, Northbridge Institute"],
+        ["abstract", "Abstract: This study measures repeatability across multiple synthetic replay batches."],
+        ["keywords", "Keywords: replay, verification, scheduling"],
+        ["heading1", "1. Replay Protocol"],
+        ["body", "For the original method, see Vale (2021). The storage design [8] follows that method."],
+        ["heading2", "1.1. Replay Checkpoints"],
+        ["checkpoints", 40],
+        ["heading1", "2. Conclusion"],
+        ["body", "The final replay preserves the recorded event order."],
+        ["reference_heading", "References"]
+      ],
+      "reference_container": "Journal of Synthetic Systems",
+      "references": [
+        ["8", "E. Ford. Replay Storage. Journal of Synthetic Systems, 2022, 6(1): 40-48."],
+        ["3", "M. Vale. Ordered Replay. Journal of Synthetic Systems, 2021, 5(1): 31-38."]
+      ],
+      "order": ["3", "8"],
+      "uncited": [],
+      "rewrites": [
+        ["For the original method, see Vale (2021). The storage design [8] follows that method.", "For the original method, see [1]. The storage design [2] follows that method.", ["[1]", "[2]"]]
+      ],
+      "expected_findings": {
+        "jcst": ["missing_biography"],
+        "ieee-access": ["heading_number", "missing_biography"]
+      },
+      "pages": [2, 6]
+    }
+  },
+  "templates": {
+    "jcst": {
+      "version": "2022.06-r1",
+      "paper_twips": [11907, 16840],
+      "column_gap_twips": 421,
+      "title_font": "Times New Roman",
+      "body_font": "Times New Roman",
+      "title_half_points": 32,
+      "body_half_points": 24,
+      "superscript": true,
+      "reference_pattern": "\\d{4}, \\d+\\(\\d+\\): \\d+-\\d+",
+      "margins_twips": [[1474, 839, 765, 839], [1474, 839, 765, 839]],
+      "columns": [1, 2],
+      "section_starts": ["CONTINUOUS"]
+    },
+    "jcst-submit": {
+      "version": "2022.09-submit-r1",
+      "paper_twips": [11906, 16838],
+      "column_gap_twips": 420,
+      "title_font": "Times New Roman",
+      "body_font": "Times New Roman",
+      "title_half_points": 32,
+      "body_half_points": 24,
+      "superscript": true,
+      "reference_pattern": "\\d{4}, \\d+\\(\\d+\\): \\d+-\\d+",
+      "margins_twips": [[1474, 839, 765, 839], [1474, 839, 765, 839]],
+      "columns": [1, 2],
+      "section_starts": ["CONTINUOUS"]
+    },
+    "ieee-access": {
+      "version": "2024.04-r1",
+      "paper_twips": [11520, 15660],
+      "column_gap_twips": 400,
+      "title_font": "Helvetica",
+      "body_font": "TimesLTStd-Roman",
+      "body_font_attribute": "cs",
+      "uppercase_roles": ["heading2", "heading3", "table_caption"],
+      "title_half_points": 44,
+      "body_half_points": 20,
+      "superscript": false,
+      "reference_pattern": "vol\\. \\d+, no\\. \\d+, pp\\. \\d+-\\d+, \\d{4}",
+      "reference_prefixes": "\\b(?:vol|no|pp)\\. ",
+      "margins_twips": [[1280, 740, 1040, 740], [1300, 740, 1040, 740]],
+      "columns": [1, 2],
+      "section_starts": ["CONTINUOUS"]
+    }
+  }
+}

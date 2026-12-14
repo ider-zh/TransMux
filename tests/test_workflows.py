@@ -43,7 +43,10 @@ class FakeRunner:
                     'terms': [dict(term='doctor', meaning='A medical professional', usage='Use in a medical context', paragraph=1,
                                    need='preferred_variant', scope='Clinical terminology', reason='Use doctor consistently instead of physician')], 'people': []}
         if "rules" in schema["properties"]:
-            return {'rules': [dict(text='Use clear, professional English.', evidence_ids=[1])]}
+            rule = dict(text='Use clear, professional English.', evidence_ids=[1])
+            if 'explanation_zh' in schema['properties']['rules']['items']['properties']:
+                rule['explanation_zh'] = '使用清晰的专业措辞表达观点。'
+            return {'rules': [rule]}
         if "style" in schema["properties"]:
             return {"style": "# Updated Style\nUse clear, professional English.", "terms": [{"term":"doctor", "meaning":"A medical professional", "usage":"Use in a medical context", "paragraph":1, "need":"preferred_variant", "scope":"Clinical terminology", "reason":"Use doctor consistently instead of alternating with physician in this project"}]}
         if "translations" in schema["properties"]:

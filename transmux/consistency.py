@@ -112,9 +112,6 @@ async def check(worker, job, payload, run):
         report += (f"## {i}. {categories[item['category']]} · {item['group_id']}\n\n"
                    f"原文证据：{item['source_quote'] or '（无）'}\n\n译文证据：{item['target_quote'] or '（缺失）'}\n\n"
                    f"{item['explanation']}\n\n建议：{item['suggestion']}\n\n")
-    if not findings:
-        report += '本次未识别出具体问题，不代表绝对无误。\n\n'
-    report += '此报告检查原译一致性，不进行外部事实核查；未修改原文或译文。\n'
     path = run / 'consistency-report.md'
     atomic_write(path, report)
     fid = store.add_file(pid, path.name, 'report', path)

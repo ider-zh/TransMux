@@ -28,7 +28,8 @@ CONFIGS = ('style', 'requirements', 'terms', 'mappings', 'people')
 YES = {'是', '是的', '好', '好的', '可以', 'yes', 'ok', '确认', '修改'}
 TEMPLATES = [
     {'id': 'style', 'title': '学习', 'prompt': '请从所选参考语料中学习翻译风格，生成独立的待审核风格，不提取关键词、术语或人名。'},
-    {'id': 'translate', 'title': '翻译', 'prompt': '请遵照所选翻译风格和已审核专有名词表，翻译所选文档并完成审校。'},
+    {'id': 'translate', 'title': '翻译', 'prompt': '请遵照所选翻译风格和已审核专有名词表，翻译所选文档并完成审校。',
+     'keep_full_translation': True},
     {'id': 'layout', 'title': '排版', 'prompt': '请按所选版式排版文档，保留正文内容，并标明需要补充的文献信息。'},
     {'id': 'consistency', 'title': '一致性检查', 'prompt': '请对照原文与译文检查漏译、误译，以及术语、人名和风格的一致性，生成核查报告，不修改文档。'},
     {'id': 'glossary', 'title': '上传专有名词表', 'prompt': '请将上传文档中的专有名词及其译文整理为可供翻译使用的对照词表，保留适用语境，不补造未提供的对照。'}]
@@ -61,12 +62,37 @@ class WorkspaceStore(ReviewStore, Store):
         self.execute('INSERT OR IGNORE INTO review_migrations VALUES (?)', (pid,))
         return self.project(pid)
 
+    @staticmethod
+    def reference_aliases(files):
+        originals = {file['id'] for file in files if file['kind'] != 'corpus'}
+        aliases = {}
+        for file in files:
+            path = Path(file['path'])
+            if file['kind'] == 'corpus' and path.parent == Path('corpus') and path.stem in originals:
+                # v2's old auto-enrollment used corpus/<original file id>.<format>.
+                aliases[file['id']] = path.stem
+        return aliases
+
+    def visible_files(self, pid, files):
+        aliases = self.reference_aliases(files)
+        references = set(aliases.values())
+        for selection in self.rows("""
+            SELECT DISTINCT selected.value AS id FROM jobs
+            JOIN json_each(jobs.payload, '$.file_ids') AS selected
+            WHERE jobs.project=? AND jobs.kind='style' AND jobs.state NOT IN ('queued','cancelled')
+        """, (pid,)):
+            fid = selection['id']
+            references.add(aliases.get(fid, fid))
+        return [dict(file, is_reference=file['id'] in references or file['kind'] == 'corpus')
+                for file in files if file['id'] not in aliases]
 
     def delete_corpus(self, pid, fid):
         self.require_idle(pid)
         file = self.file(pid, fid)
         if file['kind'] != 'corpus':
             raise ValueError('请选择参考语料')
+        if fid in self.reference_aliases(self.rows('SELECT * FROM files WHERE project=?', (pid,))):
+            raise ValueError('参考副本用于历史出处，请在文档库使用原件')
         original = self.safe_path(pid, file['path'])
         if original.parent != self.workspace(pid) / 'corpus':
             raise ValueError('无效语料文件路径')
@@ -144,23 +170,8 @@ class WorkspaceWorker(Worker):
             return await build(self, job, payload, run)
         if kind in ('translate', 'style'):
             if kind == 'style':
-                # Explicitly attach references to the maintained reference set. Other uploads stay untouched.
-                corpus_ids = []
-                for fid in payload['file_ids']:
-                    file = self.store.file(pid, fid)
-                    if file['kind'] == 'corpus':
-                        corpus_ids.append(fid)
-                        continue
-                    source = self.store.download_path(pid, file)
-                    copy = work / 'corpus' / (fid + source.suffix)
-                    existing = self.store.rows("SELECT id FROM files WHERE project=? AND kind='corpus' AND path=?",
-                                               (pid, str(copy.relative_to(work))))
-                    if not existing:
-                        shutil.copyfile(source, copy)
-                        atomic_write(Path(str(copy) + '.json'), json.dumps(await self.blocking(extract, copy), ensure_ascii=False))
-                        corpus_ids.append(self.store.add_file(pid, file['name'], 'corpus', copy))
-                    else:
-                        corpus_ids.append(existing[0]['id'])
+                aliases = self.store.reference_aliases(self.store.rows('SELECT * FROM files WHERE project=?', (pid,)))
+                corpus_ids = list(dict.fromkeys(aliases.get(fid, fid) for fid in payload['file_ids']))
                 child = dict(job, payload=json.dumps(dict(payload, _style_corpus_ids=corpus_ids)))
                 return await super().perform(child)
             results = []
@@ -173,8 +184,13 @@ class WorkspaceWorker(Worker):
                 atomic_write(Path(str(copied) + '.json'), json.dumps(await self.blocking(extract, copied), ensure_ascii=False))
                 input_id = self.store.add_file(pid, selected['name'], 'source', copied)
                 child = dict(job, payload=json.dumps(dict(payload, file_id=input_id, _document=fid)))
-                self.phase(job, 'translate', '正在翻译', selected['name'])
+                if payload.get('_review_recovery') == 'continue_review':
+                    self.phase(job, 'resuming_review', '正在恢复审校记录', selected['name'])
+                else:
+                    self.phase(job, 'translate', '正在翻译', selected['name'])
                 results.append(await super().perform(child))
+            if any(result['review'] == 'draft' for result in results):
+                return {'message': '全文翻译完成，已保留所选批次的译文，待人工审核', 'documents': results}
             return {'message': '自动翻译与审校完成，等待人工审核', 'documents': results}
         if kind in ('layout', 'factcheck'):
             for fid in payload['file_ids']:
@@ -240,7 +256,7 @@ class WorkspaceWorker(Worker):
                 sources = [s for s in item['sources'] if urlparse(s['url']).scheme in ('http', 'https') and urlparse(s['url']).netloc and s['evidence'].strip()]
                 if not researched:
                     sources = []
-                    item['explanation'] = 'External verification was not observed. ' + item['explanation']
+                    item['explanation'] = 'External evidence status: insufficient. ' + item['explanation']
                 item['sources'] = sources
                 if not sources:
                     item.update(status='insufficient', replacement='')
@@ -250,7 +266,7 @@ class WorkspaceWorker(Worker):
         atomic_write(run / 'factcheck.json', json.dumps(record, ensure_ascii=False, indent=2))
         report = f"# Fact check · {file['name']}\n\n"
         if not findings:
-            report += 'No externally verifiable claims were identified. This is not a certification of factual accuracy.\n'
+            report += 'Externally verifiable claims found: 0.\n'
         for index, item in enumerate(findings, 1):
             report += f"\n## {index}. {item['status']} · Paragraph {item['paragraph']}\n\n> {item['quote']}\n\n{item['explanation']}\n\n"
             for source in item['sources']:
@@ -258,7 +274,7 @@ class WorkspaceWorker(Worker):
             if item['status'] == 'incorrect' and item['replacement']:
                 report += '\nProposed correction: ' + item['replacement'] + '\n'
         fid = self.publish_text(pid, run, 'factcheck-report.md', report)
-        return {'message': '核查完成。是否根据核查报告生成一份修改后的文档？原文件将保留。', 'file_id': fid,
+        return {'message': '是否根据核查报告生成修订副本？', 'file_id': fid,
                 'followup': 'factfix', 'report_job': jid, 'source_file': file['id']}
 
     async def factfix(self, job, payload, run):
@@ -305,16 +321,20 @@ class WorkspaceWorker(Worker):
                 return {'message': '对照词表修订已生成，等待人工审核', 'review_id': new['id'], 'file_id': new['file_id']}
             if review['kind'] == 'style' and review['entries']:
                 from .languages import guidance_language_error
+                from .style_pipeline import AUTHOR_STYLE_SCOPE, STYLE_EXPLANATION_ZH
                 existing = json.loads(review['entries'])
                 evidence = [e for rule in existing for e in rule['evidence']]
                 evidence.append({'source': '用户修改指令', 'paragraph': 1, 'quote': payload['message']})
                 response = await self.runner.run(pid, jid,
-                    'Revise the structured translation style rules according to the user request. '
+                    'Revise the structured translation style rules according to the user request. ' + AUTHOR_STYLE_SCOPE +
+                    STYLE_EXPLANATION_ZH +
+                    'For a request to add Chinese explanations only, preserve the existing rule texts and their evidence. '
                     'Return complete rules in the target language, each with 1-based evidence_ids from the supplied evidence. '
                     'Preserve source attribution; cite the user instruction for user-requested new rules. Do not extract terms or people.\n' +
                     json.dumps({'rules': existing, 'evidence': evidence, 'request': payload['message'],
                                 'target_language': self.store.project(pid)['target_language']}, ensure_ascii=False),
                     object_schema({'rules': {'type': 'array', 'items': object_schema({'text': {'type': 'string'},
+                        'explanation_zh': {'type': 'string'},
                         'evidence_ids': {'type': 'array', 'items': {'type': 'integer'}}})}}))
                 rules = []
                 for rule in response['rules']:
@@ -322,13 +342,19 @@ class WorkspaceWorker(Worker):
                     if not ids or any(type(i) is not int or not 1 <= i <= len(evidence) for i in ids):
                         raise NeedsAttention('修订规则缺少有效出处')
                     if guidance_language_error(rule['text'], self.store.project(pid)['target_language'], required=True):
-                        raise NeedsAttention('修订规则语言不符合目标语言')
-                    rules.append({'text': rule['text'], 'evidence': [evidence[i - 1] for i in ids]})
+                        raise NeedsAttention('请用项目目标语言撰写规则正文，并单独填写中文解释')
+                    explanation = rule.get('explanation_zh', '')
+                    if guidance_language_error(explanation, 'zh-CN', required=True):
+                        raise NeedsAttention('请为每条风格规则提供简体中文解释')
+                    rules.append({'text': rule['text'], 'explanation_zh': explanation.strip(),
+                                  'evidence': [evidence[i - 1] for i in ids]})
                 new = self.store.create_style_rules(pid, review['name'], rules, jid, review['id'])
                 return {'message': '风格规则修订已生成，请逐条审核', 'review_id': new['id'], 'file_id': new['file_id']}
             if review['kind'] == 'style':
+                from .style_pipeline import AUTHOR_STYLE_SCOPE
                 answer = await self.runner.run(pid, jid,
-                    'Revise only this translation style according to the user request. Return the complete style in the project target language. '
+                    'Revise only this translation style according to the user request. ' + AUTHOR_STYLE_SCOPE +
+                    'Return the complete style in the project target language. '
                     'Do not extract terms or people. The result will require human approval.\n' +
                     json.dumps({'style': review['content'], 'target_language': self.store.project(pid)['target_language']}, ensure_ascii=False),
                     object_schema({'content': {'type': 'string'}}))
@@ -349,7 +375,7 @@ class WorkspaceWorker(Worker):
                 'font_size': {'type': 'number', 'minimum': 0, 'maximum': 72},
                 'columns': {'type': 'integer', 'enum': [0, 1, 2]},
                 'line_spacing': {'type': 'number', 'minimum': 0, 'maximum': 3}})}})
-        answer = await self.runner.run(pid, jid, 'Answer the user. Propose exact text edits only for explicitly attached documents, only when requested. '
+        answer = await self.runner.run(pid, jid, 'Give the user the requested result directly. Propose exact text edits only for explicitly attached documents, only when requested. '
             'For explicitly requested formatting, propose font/font_size/columns/line_spacing only, with empty string or 0 meaning unchanged. '
             'Do not invent formatting requirements; use formatting=[] unless requested. '
             'Do not edit files yourself. No files selected means answer only. History is context, not new authorization.\n'
@@ -543,6 +569,8 @@ async def convert_doc(source, directory):
 
 
 def configure(app):
+    from .review_recovery import configure_review_recovery
+    configure_review_recovery(app)
     uploading = {}
     @app.middleware('http')
     async def v2_boundary(request: Request, call_next):

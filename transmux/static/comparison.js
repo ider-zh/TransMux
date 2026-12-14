@@ -151,7 +151,7 @@ $('comparison-body').addEventListener('submit', async e => {
       use_rag:$('use-rag').checked, max_review_rounds:Number($('review-rounds').value),
     }));
     if (state.project?.id === view.pid) { state.jobs.unshift(job); renderJobs(); }
-    status.textContent = '已提交。审校通过后会提示查看新版本，当前版本保持不变。';
+    status.textContent = '已提交。审核通过后可查看新版本。';
     scheduleRefresh();
   } catch (error) { status.textContent = error.message; }
   finally { view.submitting = false; refreshComparisonState(); }

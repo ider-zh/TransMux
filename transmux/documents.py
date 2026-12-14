@@ -1,9 +1,11 @@
 from pathlib import Path
 import re
-from zipfile import ZipFile
+from zipfile import BadZipFile, ZipFile
 
 from docx import Document
+from docx.opc.exceptions import PackageNotFoundError
 from docx.text.paragraph import Paragraph
+from lxml.etree import XMLSyntaxError
 from pypdf import PdfReader
 
 
@@ -15,10 +17,13 @@ def doc_paragraphs(doc):
 def extract(path):
     suffix = Path(path).suffix.lower()
     if suffix == ".docx":
-        with ZipFile(path) as archive:
-            if sum(i.file_size for i in archive.infolist()) > 100 * 1024 * 1024:
-                raise ValueError("DOCX 解压后超过 100 MB")
-        blocks = [p.text for p in doc_paragraphs(Document(path)) if p.text.strip()]
+        try:
+            with ZipFile(path) as archive:
+                if sum(i.file_size for i in archive.infolist()) > 100 * 1024 * 1024:
+                    raise ValueError("DOCX 解压后超过 100 MB")
+            blocks = [p.text for p in doc_paragraphs(Document(path)) if p.text.strip()]
+        except (BadZipFile, PackageNotFoundError, KeyError, XMLSyntaxError) as exc:
+            raise ValueError("文件无法按 DOCX 读取。请用 Word 或其他文档编辑器另存为 DOCX 后重新上传。") from exc
     elif suffix == ".pdf":
         pdf = PdfReader(path)
         if pdf.is_encrypted:
@@ -80,7 +85,9 @@ def paragraph_structure(source, count):
                          "row": table.xpath('.//w:tr').index(table_row) + 1,
                          "column": table_row.xpath('./w:tc').index(cell) + 1})
         else:
-            match = re.fullmatch(r'Heading\s*([1-9])', paragraph.style.name or '', re.I)
+            style = paragraph.style
+            name = style.name if style is not None else None
+            match = re.fullmatch(r'Heading\s*([1-9])', name or '', re.I)
             rows.append({"kind": "heading", "level": int(match[1])} if match else {"kind": "paragraph"})
     return rows
 

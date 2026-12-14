@@ -3,4 +3,4 @@ name: transmux-layout
 description: Typeset a selected document using a JCST or IEEE Access preset.
 ---
 
-Keep body wording unchanged. Convert only citation markers and bibliography presentation to the selected publication's conventions, using supplied metadata. Never search for, infer or fabricate missing bibliographic metadata. Flag incomplete or ambiguous references and leave uncertain edits unapplied. Distinguish publication titles requiring italics from article titles. Return exact anchored changes; the harness applies typography and preserves the original version.
+Preserve body wording and original documents. Use only the supplied text to return the requested structured roles, verbatim bibliography fields, or exact citation anchors. Leave missing fields empty and flag ambiguous matches. Never search for, infer, or invent metadata. Distinguish publication titles from article titles. The harness applies typography, citation numbering, and bibliography formatting.
