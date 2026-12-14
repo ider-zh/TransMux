@@ -5,13 +5,29 @@ import re
 from collections import Counter
 
 from . import terminology, term_policy
-from .documents import paragraph_structure
+from .documents import extract as document_text, paragraph_structure
 from .languages import AGENT_LANGUAGES, INITIAL_STYLES, guidance_language_error, paragraph_language
 from .store import atomic_write, revision, ConfigConflict
 
 VERSION = 2
 INPUT_BUDGET = 10000
 SAMPLE_PARAGRAPHS = 24
+MIN_EVIDENCE_CHARS = 8
+AUTHOR_STYLE_SCOPE = (
+    'Learn how the author expresses and develops ideas: voice, stance, degree of certainty, '
+    'sentence rhythm and syntax, argument progression, transitions, and how examples, '
+    'contrasts or analogies explain ideas. Describe the effect on the reader and turn it into '
+    'guidance usable when translating a different passage. Prefer recurring patterns when the '
+    'evidence supports them. Exclude editorial conventions such as personal-name spelling or '
+    'initials, capitalization, punctuation conventions, abbreviations, citations, typography, '
+    'and page layout, even when consistently applied in the reference. A heading or title may '
+    'support a rule about how the author organizes ideas, never a rule about its visual format. '
+)
+STYLE_EXPLANATION_ZH = (
+    'For each final rule, write a brief Simplified Chinese explanation of what the rule means '
+    'and how to apply it in explanation_zh. Keep text entirely in the project target language. '
+    'The explanation is for review, separate from the translation guidance. '
+)
 
 
 def tokens(value):
@@ -38,10 +54,15 @@ def cleanup_pdf(text, repeated):
     return result
 
 
-def records_for(work, file, target):
-    raw = (work / (file['path'] + '.json')).read_bytes()
-    digest = hashlib.sha256(raw)
-    digest.update((work / file['path']).read_bytes())
+def records_for(work, file, target, source=None):
+    if source is None:
+        source = work / file['path']
+        raw = (work / (file['path'] + '.json')).read_bytes()
+        digest = hashlib.sha256(raw)
+    else:
+        raw = None
+        digest = hashlib.sha256(f'original:{source.suffix.lower()}:'.encode())
+    digest.update(source.read_bytes())
     digest.update(f'{VERSION}:{target}'.encode())
     directory = work / 'style-cache'
     directory.mkdir(exist_ok=True)
@@ -49,10 +70,11 @@ def records_for(work, file, target):
     existing = cached(record_cache)
     if existing is not None:
         return existing['records'], existing['counts']
-    blocks = json.loads(raw)
-    structure = paragraph_structure(work / file['path'], len(blocks))
+    blocks = json.loads(raw) if raw is not None else document_text(source)
+    structure = paragraph_structure(source, len(blocks))
     repeated = set()
-    if file['path'].lower().endswith('.pdf'):
+    is_pdf = source.suffix.lower() == '.pdf'
+    if is_pdf:
         edges = Counter(line.strip() for block in blocks if len(block.splitlines()) > 1
                         for line in (block.splitlines()[0], block.splitlines()[-1]) if len(line.strip()) < 100)
         repeated = {line for line, count in edges.items() if count >= 3}
@@ -61,7 +83,7 @@ def records_for(work, file, target):
         heading = meta['kind'] == 'heading' or bool(re.match(r'^#{1,6}\s+|^(?:Chapter\s+\d+|第.{1,12}[章节])', text))
         if heading:
             section = text[:200]
-        if file['path'].lower().endswith('.pdf'):
+        if is_pdf:
             text = cleanup_pdf(text, repeated)
         if paragraph_language(text) != target:
             continue
@@ -141,9 +163,10 @@ def observations(response, batch, target):
             raise ValueError('无效风格观察')
         rule, quote, number = row.get('rule'), row.get('quote'), row.get('paragraph')
         if (not isinstance(rule, str) or not rule.strip() or len(rule) > 600
-                or not isinstance(quote, str) or len(quote.strip()) < 8
                 or not isinstance(number, int) or not 1 <= number <= len(batch)):
-            raise ValueError('风格观察缺少规则或有效原文证据')
+            raise ValueError('风格观察缺少规则或有效的批内段落编号')
+        if not isinstance(quote, str) or len(quote.strip()) < MIN_EVIDENCE_CHARS:
+            raise ValueError(f'第 {len(valid) + 1} 条风格观察的引文至少需要 {MIN_EVIDENCE_CHARS} 个字符')
         record = batch[number - 1]
         matched = evidence_quote(quote, record['text']) if record['style_sample'] else None
         if matched is None:
@@ -173,14 +196,16 @@ async def extract(worker, job, run, corpus, style):
         raise ValueError('请先上传参考语料')
     cache_dir = work / 'style-cache'
     cache_dir.mkdir(exist_ok=True)
-    identity = {'version': VERSION, 'target': target, 'agent': project['agent'],
+    identity = {'version': VERSION, 'style_scope': revision(AUTHOR_STYLE_SCOPE),
+                'target': target, 'agent': project['agent'],
                 'model': json.loads(job['payload']).get('_model', project.get('model'))}
     if hasattr(worker, 'style_identity'):
         identity['skill'] = worker.style_identity(job)
     plans, counts = [], {'included': 0, 'excluded': 0}
     worker.phase(job, 'classifying', '规划语料提取', '识别目标语言、章节和代表性样本；准备缓存')
     for file in corpus:
-        records, stats = await worker.blocking(records_for, work, file, target)
+        source = store.download_path(pid, file) if style_only else None
+        records, stats = await worker.blocking(records_for, work, file, target, source)
         for key in counts:
             counts[key] += stats[key]
         selected = sample_indices(records)
@@ -222,14 +247,17 @@ async def extract(worker, job, run, corpus, style):
     completed_files = set()
     for number, (file, batch, cache_path) in enumerate(plans, 1):
         response = cached(cache_path)
-        worker.phase(job, 'extracting', '提取语料观察与术语',
+        worker.phase(job, 'extracting', '提取风格观察' if style_only else '提取语料观察与术语',
                      f"文档 {file['name']} · 第 {number}/{len(plans)} 批 · {'复用缓存' if response else '新提取'} · 已完成 {len(completed_files)}/{len(corpus)} 份文档")
         prompt_data = [{'paragraph': i, 'text': r['text'], 'section': r['section'], 'style_sample': r['style_sample']}
                        for i, r in enumerate(batch, 1)]
-        extraction_prompt = (prefix + ("Extract translation style only. Do not extract keywords, terminology, mappings or people. " if style_only else term_policy.POLICY) +
+        extraction_prompt = (prefix + AUTHOR_STYLE_SCOPE
+                + ("Extract translation style only. Do not extract keywords, terminology, mappings or people. " if style_only else term_policy.POLICY) +
                 '\nExtract style observations ONLY from style_sample=true '
                 'paragraphs. Do not write a complete style guide. Return up to 8 concise observations, each with a verbatim '
-                'quote copied exactly (including punctuation) and its explicit batch-local paragraph number. Never paraphrase evidence. Describe observed tone, syntax and phrasing, not topic facts. '
+                f'quote of at least {MIN_EVIDENCE_CHARS} characters after trimming whitespace. Copy an exact, contiguous phrase or sentence '
+                'including its punctuation and give its batch-local paragraph number. If the relevant wording is shorter, '
+                'quote more surrounding text from the same paragraph. Never paraphrase evidence. Describe observed tone, syntax and phrasing, not topic facts. '
                 'Do not generalize a single example into an absolute universal rule. If no reliable style evidence exists, '
                 'return observations=[]. Keep meanings, usage, scope, reason and context in the target language. '
                 + ('Do not return term or person lists.\n' if style_only else 'Read all paragraphs for terms and people; their numbers reference the full supplied list.\n') +
@@ -254,7 +282,7 @@ async def extract(worker, job, run, corpus, style):
                 worker.phase(job, 'extracting', '纠正风格引用',
                              f'第 {number}/{len(plans)} 批 · 引用校验未通过，自动纠正一次；已完成批次保留')
                 response = await call(pid, jid,
-                    'The previous attempt failed style observation validation. Return the complete batch JSON again. '
+                    f'The previous attempt failed style observation validation: {exc}. Return the complete batch JSON again. '
                     'Check each rule uses the target language and each quote is copied directly from its numbered '
                     'style_sample=true paragraph. Do not summarize, rewrite, or invent quoted text. '
                     + ('Omit observations without direct evidence. Do not extract terms or people.\n' if style_only else
@@ -340,9 +368,11 @@ async def extract(worker, job, run, corpus, style):
 
 async def synthesize(worker, job, run, findings, requirements, prefix, identity, cache_dir):
     from .jobs import object_schema, NeedsAttention
-    schema = object_schema({'rules': {'type': 'array', 'maxItems': 12, 'items': object_schema({
+    rule_properties = {
         'text': {'type': 'string', 'maxLength': 800},
-        'evidence_ids': {'type': 'array', 'minItems': 1, 'items': {'type': 'integer'}}})}})
+        'evidence_ids': {'type': 'array', 'minItems': 1, 'items': {'type': 'integer'}},
+    }
+    style_only = bool(json.loads(job['payload']).get('_workspace_v2'))
     call = getattr(worker.runner, 'run_isolated', worker.runner.run)
     rounds = 0
     while findings:
@@ -357,24 +387,32 @@ async def synthesize(worker, job, run, findings, requirements, prefix, identity,
             size += cost
         if group:
             groups.append(group)
+        explain = style_only and len(groups) == 1
+        properties = {**rule_properties, 'explanation_zh': {'type': 'string'}} if explain else rule_properties
+        schema = object_schema({'rules': {'type': 'array', 'maxItems': 12, 'items': object_schema(properties)}})
         reduced = []
         for number, group in enumerate(groups, 1):
             worker.phase(job, 'synthesizing', '统一汇总翻译风格', f'第 {rounds + 1} 层 · {number}/{len(groups)} 组；消除冲突并保留证据')
             inputs = [{'id': i, 'text': r['text'], 'documents': len({e.get('file_id') for e in r['evidence']})}
                       for i, r in enumerate(group, 1)]
             data = {'observations': inputs, 'user_requirements': requirements}
-            key = revision(json.dumps({'identity': identity, 'synthesis': data}, ensure_ascii=False, sort_keys=True))
+            cache_input = {'identity': identity, 'synthesis': data}
+            if explain:
+                cache_input['explanation'] = STYLE_EXPLANATION_ZH
+            key = revision(json.dumps(cache_input, ensure_ascii=False, sort_keys=True))
             path = cache_dir / ('summary-' + key + '.json')
             response = cached(path)
             if response is None:
-                response = await call(job['project'], job['id'], prefix +
+                response = await call(job['project'], job['id'], prefix + AUTHOR_STYLE_SCOPE +
+                    (STYLE_EXPLANATION_ZH if explain else '') +
                     'Synthesize at most 12 concise, nonconflicting, evidence-backed translation style rules. '
                     'Every rule must cite supplied observation IDs. Prefer patterns supported across documents; '
                     'do not treat paragraph frequency as document authority. Resolve conflicts by limiting scope or '
                     'omitting uncertain rules. User requirements take priority. Exclude term lists, personal names, '
-                    'topic facts and unsupported formatting requirements. Do not copy the user requirements into the '
+                    'topic facts and editorial conventions. Do not copy the user requirements into the '
                     'rules; the harness supplies them separately to translation tasks. Rewriting any legacy foreign-language guidance is '
-                    'not needed here. Return rules=[] if no supported rules remain.\n' + json.dumps(data, ensure_ascii=False), schema)
+                    'not needed here. Return rules=[] if no supported rules remain.\n' +
+                    json.dumps(data, ensure_ascii=False), schema)
             atomic_write(run / f'style-summary-{rounds + 1}-{number}.json', json.dumps(response, ensure_ascii=False))
             rules = response.get('rules')
             if not isinstance(rules, list) or len(rules) > 12:
@@ -387,7 +425,14 @@ async def synthesize(worker, job, run, findings, requirements, prefix, identity,
                         or guidance_language_error(text, identity['target'], required=True)):
                     path.unlink(missing_ok=True)
                     raise NeedsAttention('风格汇总规则缺少有效证据或目标语言说明；请重试')
-                reduced.append({'text': text, 'evidence': [e for i in set(ids) for e in group[i - 1]['evidence']]})
+                rule = {'text': text, 'evidence': [e for i in set(ids) for e in group[i - 1]['evidence']]}
+                if explain:
+                    explanation = row.get('explanation_zh', '')
+                    if guidance_language_error(explanation, 'zh-CN', required=True):
+                        path.unlink(missing_ok=True)
+                        raise NeedsAttention('请为每条风格规则提供简体中文解释')
+                    rule['explanation_zh'] = explanation.strip()
+                reduced.append(rule)
             atomic_write(path, json.dumps(response, ensure_ascii=False))
         if len(groups) == 1:
             atomic_write(run / 'style-rule-evidence.json', json.dumps(reduced, ensure_ascii=False, indent=2))

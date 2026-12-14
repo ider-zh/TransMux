@@ -166,10 +166,10 @@ async function refreshProject() {
   const corpus = files.filter(f => f.kind === 'corpus');
   const target = languageNames[state.project.target_language] || 'English';
   $('corpus-summary').classList.toggle('is-empty', !corpus.length);
-  $('corpus-summary-title').textContent = corpus.length ? `已上传 ${corpus.length} 份参考语料` : '尚未上传参考语料';
+  $('corpus-summary-title').textContent = corpus.length ? `已上传 ${corpus.length} 份参考语料` : '参考语料 0 份';
   $('corpus-guidance').textContent = corpus.length
     ? `上传后点击“更新风格与术语”，学习 ${target} 的表达方式并自动同步参考索引。可继续追加或删除指定文档。`
-    : `建议上传 ${target} 的优质文档，用于提取风格、术语及翻译时的相似段落参考。暂不上传也可使用现有风格与术语直接翻译。`;
+    : `上传 ${target} 文档以提取风格、术语和参考段落，或使用现有风格与术语直接翻译。`;
   const busy = jobs.some(job => ['queued','running'].includes(job.state));
   $('delete-workspace').disabled = busy;
   $('delete-workspace').title = busy ? '请等待任务完成或停止任务后再删除' : '';
@@ -473,7 +473,7 @@ function renderStageWarning() {
   const slow = since && Date.now()/1000 - since >= 60;
   const rag = ['recalling', 'indexing'].includes($('active-age').dataset.stage);
   $('active-warning').hidden = !slow;
-  $('active-warning').textContent = rag ? '当前阶段已超过 60 秒，可能在等待向量模型或向量服务。尚未返回结果；可在下方停止任务后重试，或关闭 RAG。' : '当前阶段已超过 60 秒，尚未收到阶段完成结果。请查看下方执行记录；必要时可停止任务。';
+  $('active-warning').textContent = rag ? '当前阶段已超过 60 秒。可停止后重试，或关闭 RAG 后重新提交。' : '当前阶段已超过 60 秒。查看执行记录，或停止任务。';
 }
 setInterval(() => {
   renderStageWarning();
@@ -635,7 +635,7 @@ $('delete-workspace-form').addEventListener('submit', async e => {
       if (state.projects.length) await selectProject(state.projects[0].id);
       else {
         $('workspace').hidden = true; $('onboarding').hidden = false;
-        $('agent-pill').textContent = '尚未绑定 Agent'; $('agent-pill').setAttribute('aria-disabled','true');
+        $('agent-pill').textContent = '待绑定 Agent'; $('agent-pill').setAttribute('aria-disabled','true');
         $('model-menu').open = false; $('breadcrumb-name').textContent = '新项目';
       }
     }

@@ -18,7 +18,7 @@ transmux = "transmux.app:main"
 transmux-v2 = "transmux.v2:main"
 
 [tool.setuptools.package-data]
-transmux = ["static/*", "templates/*.json", "static_v2/*", "skills/*/SKILL.md"]
+transmux = ["static/*", "templates/*.json", "static_v2/*", "static_v2/workspace/*.html", "skills/*/SKILL.md"]
 
 [tool.setuptools.packages.find]
 include = ["transmux*"]

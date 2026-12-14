@@ -1,6 +1,9 @@
 import json
 from pathlib import Path
 
+from docx import Document
+
+from transmux.documents import extract
 from transmux.jobs import Worker
 from transmux.rag import Rag
 from transmux.store import Store
@@ -34,6 +37,25 @@ def test_many_short_paragraphs_no_longer_create_hundreds_of_batches():
     assert sum(len(b) for b in planned) == 1600
     assert len(selected) == 24 and 0 in selected and 1599 in selected
     assert all(sum(tokens(r) + 30 for r in b) <= 10000 for b in planned)
+
+
+def test_style_planning_accepts_docx_without_default_paragraph_style(tmp_path):
+    path = tmp_path / 'reference.docx'
+    doc = Document()
+    doc.styles['Normal'].delete()
+    heading = 'The experimental results and their implications'
+    body = 'The experiment produced a clear result, which the authors discuss in this section.'
+    doc.add_heading(heading, level=1)
+    doc.add_paragraph(body)
+    doc.save(path)
+    path.with_suffix('.docx.json').write_text(json.dumps(extract(path)))
+
+    records, counts = records_for(tmp_path, {'path': path.name}, 'en')
+
+    assert counts == {'included': 2, 'excluded': 0}
+    assert [(record['section'], record['body']) for record in records] == [
+        (heading, False), (heading, True),
+    ]
 
 
 async def test_cache_append_delete_and_reopen(tmp_path):
@@ -282,6 +304,9 @@ async def test_style_evidence_repairs_only_failed_batch_and_reuses_cache(tmp_pat
     result, path = await run(store, worker, pid)
     assert result['state'] == 'succeeded', result['result']
     assert sum('observations' in c[3]['properties'] for c in runner.calls) == 3
+    extraction_calls = [c[2] for c in runner.calls if 'observations' in c[3]['properties']]
+    assert all('at least 8 characters' in prompt for prompt in extraction_calls)
+    assert '第 1 条风格观察的引用未出现在指定样本中' in extraction_calls[-1]
     assert list(path.glob('style-batch-*-evidence-validation.json'))
     count = len(runner.calls)
     result, path = await run(store, worker, pid)

@@ -7,6 +7,9 @@ from docx import Document
 from .documents import doc_paragraphs, paragraph_structure
 from .sections import ChapterPlanner
 
+STRUCTURE_ERROR = 'Cannot restructure protected blocks or cross structural boundaries'
+PARAGRAPH_COUNT_ERROR = 'Keep one translated paragraph per original paragraph'
+
 
 def source_blocks(source, texts):
     metadata = paragraph_structure(source, len(texts))
@@ -78,7 +81,7 @@ def window(blocks, offset, max_chars=10000):
     return ChapterPlanner(blocks, max_chars=max_chars).window(offset)
 
 
-def normalize_groups(value, blocks, continuation=False):
+def normalize_groups(value, blocks, continuation=False, preserve_paragraphs=False):
     if isinstance(value, str):
         value = json.loads(value)
     # Compatibility for older CLI responses; still requires complete 1:1 coverage.
@@ -97,8 +100,10 @@ def normalize_groups(value, blocks, continuation=False):
             raise ValueError('Use separate nonempty strings for target paragraphs; do not embed newlines')
         selected = blocks[cursor:cursor + len(ids)]
         changed = len(ids) != 1 or len(texts) != 1
+        if changed and preserve_paragraphs:
+            raise ValueError(PARAGRAPH_COUNT_ERROR)
         if changed and (any(b['protected'] for b in selected) or len({b['segment'] for b in selected}) != 1):
-            raise ValueError('Cannot restructure protected blocks or cross structural boundaries')
+            raise ValueError(STRUCTURE_ERROR)
         if not isinstance(reason, str) or (changed and not reason.strip()):
             raise ValueError('Explain every merge or split in reason')
         first = selected[0]

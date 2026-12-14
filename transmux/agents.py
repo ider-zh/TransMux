@@ -115,7 +115,7 @@ class AgentRunner:
                                            (pid, project['session']))
             if any(row['result'].startswith('codebuddy 调用失败') and context_limit(row['result']) for row in old_failures):
                 self.store.execute('UPDATE projects SET session=NULL WHERE id=?', (pid,))
-                self.store.event(pid, jid, 'progress', '检测到原 CodeBuddy 会话曾因上下文超限失败，已改用新会话；历史记录保留，历史对话不会自动带入。')
+                self.store.event(pid, jid, 'progress', '原 CodeBuddy 会话达到上下文上限，任务已切换到新会话。可从历史记录补充背景。')
                 project = self.store.project(pid)
         resumed = bool(project['session'])
         try:
@@ -129,7 +129,7 @@ class AgentRunner:
             if not schema or not resumed:
                 raise RuntimeError('CodeBuddy 上下文超过模型上限，已重置会话。'
                                    '当前调用未自动重放；请检查已生成文件后重新提交任务。'
-                                   '新会话不会自动包含历史对话，请补充必要背景。') from exc
+                                   '请在新会话补充任务所需背景。') from exc
             self.store.event(pid, jid, 'progress',
                              '正在以新会话重试当前结构化步骤（最多一次），沿用本次任务的模型、配置快照和输入。')
             try:

@@ -83,7 +83,7 @@ function renderImportPreview() {
   const view = termImport;
   const start = view.page * 50;
   const labels = {add:'新增',duplicate:'完全重复，默认跳过',conflict:'冲突，默认跳过',error:'需修正'};
-  $('term-import-rows').innerHTML = `<p>共 ${view.items.length} 条。可编辑后导入；重复与冲突不会默认覆盖。</p><div class="button-row"><button class="text-button" data-import-page="-1" ${view.page === 0 ? 'disabled' : ''}>上一页</button><span>${view.page + 1} / ${Math.max(1,Math.ceil(view.items.length / 50))}</span><button class="text-button" data-import-page="1" ${start + 50 >= view.items.length ? 'disabled' : ''}>下一页</button></div>` + view.items.slice(start,start+50).map((item,i)=> {
+  $('term-import-rows').innerHTML = `<p>共 ${view.items.length} 条。可编辑后导入。重复或冲突条目默认跳过。</p><div class="button-row"><button class="text-button" data-import-page="-1" ${view.page === 0 ? 'disabled' : ''}>上一页</button><span>${view.page + 1} / ${Math.max(1,Math.ceil(view.items.length / 50))}</span><button class="text-button" data-import-page="1" ${start + 50 >= view.items.length ? 'disabled' : ''}>下一页</button></div>` + view.items.slice(start,start+50).map((item,i)=> {
     const index = start + i;
     return `<article class="term-preview-item"><div class="term-preview-heading"><b>第 ${index+1} 条 · ${labels[item.action]}</b><select aria-label="第 ${index+1} 条导入操作" data-import-choice="${index}">${[['skip','跳过'],['add','新增'],['replace','采用此内容（替换同词同语境条目）']].map(([value,label])=>`<option value="${value}" ${item.choice === value ? 'selected' : ''}>${label}</option>`).join('')}</select></div>${item.error ? `<p class="error-text">${escapeHTML(item.error)}</p>` : ''}${item.existing ? `<p>已有内容：${escapeHTML(importFields(view.kind).map(([f,label])=>`${label}：${item.existing[f] || ''}`).join('；'))}</p>` : ''}<div class="term-preview-fields">${editablePreview(item.row,importFields(view.kind),'import',index)}</div></article>`;
   }).join('');
@@ -106,14 +106,14 @@ bind('term-import-apply', async () => {
 });
 bind('rescreen-terms', async () => {
   await submitJob('terminology_review', {});
-  toast('已提交重新筛选；完成后点击“查看筛选建议”。当前条目不会自动更改。');
+  toast('已提交重新筛选。完成后打开「查看筛选建议」并选择要应用的变更。');
 });
 bind('preview-rescreen', async () => {
   const pid = state.project.id;
   await flushEditors();
   if (state.project?.id !== pid) return;
   const job = state.jobs.find(j => j.kind === 'terminology_review');
-  if (job && job.state !== 'succeeded') throw new Error('最新筛选尚未完成，请查看任务状态，完成后再预览');
+  if (job && job.state !== 'succeeded') throw new Error('筛选完成后可预览。查看任务状态。');
   if (!job) throw new Error('还没有完成的筛选任务，请先点击“按新标准重新筛选”');
   const view = {pid:state.project.id,jid:job.id}; termReview = view;
   const data = await api(`/api/projects/${view.pid}/terminology-review/${view.jid}`);

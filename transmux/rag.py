@@ -27,7 +27,7 @@ def local_model(name):
         location = str(Path(name).resolve()) if Path(name).is_dir() else snapshot_download(name, local_files_only=True)
         return SentenceTransformer(location, local_files_only=True)
     except Exception as exc:
-        raise ValueError(f'本地向量模型加载失败：{name}。请预先安装完整模型缓存或配置 embedding 服务；任务不会在线下载模型。详情：{exc}') from exc
+        raise ValueError(f'本地向量模型加载失败：{name}。请预先安装完整模型缓存或配置 embedding 服务。详情：{exc}') from exc
 
 
 class Embeddings:

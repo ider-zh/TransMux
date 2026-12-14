@@ -311,6 +311,8 @@ def create_app(root=None, worker_factory=Worker, *, store_factory=Store, configu
         store().project(pid)
         files = store().rows("""SELECT f.*,c.root_file,c.parent_file FROM files f LEFT JOIN comparisons c
             ON c.file=f.id AND c.project=f.project WHERE f.project=? ORDER BY f.created DESC""", (pid,))
+        if frontend == 'static_v2':
+            files = store().visible_files(pid, files)
         legacy = store().legacy_translation_jobs(pid)
         for file in files:
             file["can_compare"] = bool(file["root_file"] or file["id"] in legacy)
@@ -488,11 +490,15 @@ def create_app(root=None, worker_factory=Worker, *, store_factory=Store, configu
         return {"status": "cancellation_requested"}
 
     @app.get("/api/projects/{pid}/events")
-    async def events(pid: str, after: int = 0, tail: bool = False):
+    async def events(pid: str, after: int = 0, tail: bool = False, kind: str | None = None):
         store().project(pid)
+        where, params = "project=? AND id>?", (pid, after)
+        if kind is not None:
+            where += " AND kind=?"
+            params += (kind,)
         if tail:
-            return list(reversed(store().rows("SELECT * FROM events WHERE project=? AND id>? ORDER BY id DESC LIMIT 300", (pid, after))))
-        return store().rows("SELECT * FROM events WHERE project=? AND id>? ORDER BY id LIMIT 300", (pid, after))
+            return list(reversed(store().rows(f"SELECT * FROM events WHERE {where} ORDER BY id DESC LIMIT 300", params)))
+        return store().rows(f"SELECT * FROM events WHERE {where} ORDER BY id LIMIT 300", params)
 
     @app.get("/api/projects/{pid}/stream")
     async def stream(pid: str, request: Request, after: int = 0):

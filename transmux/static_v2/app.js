@@ -48,6 +48,8 @@ const statuses = {
   needs_attention: "需处理",
   cancelled: "已停止",
   interrupted: "已中断",
+  retried: "已重新提交",
+  discarded: "已放弃",
 };
 const configs = {
   style: "翻译风格.md",
@@ -62,6 +64,8 @@ const terminal = new Set([
   "needs_attention",
   "cancelled",
   "interrupted",
+  "retried",
+  "discarded",
 ]);
 function reportError(error) {
   if (error.name !== "AbortError") toast(error.message);
@@ -86,7 +90,7 @@ async function api(path, options = {}) {
   try {
     data = await response.json();
   } catch {
-    throw new Error("服务器返回了无法读取的响应");
+    throw new Error("服务器响应解析失败");
   }
   if (!response.ok)
     throw new Error(
@@ -171,8 +175,10 @@ async function selectProject(pid) {
   refreshNeeded = false;
   state.stream?.close();
   state.pid = pid;
+  document.body.removeAttribute("data-awaiting-agent");
   state.selected.clear();
   state.events = [];
+  state.reviewEvents = [];
   state.jobs = [];
   state.files = [];
   state.artifacts = [];
@@ -232,9 +238,13 @@ async function selectProject(pid) {
   const history = api(base() + "/events?tail=true", {
     signal: state.reads.signal,
   });
-  const [, events] = await Promise.all([refresh(), history]);
+  const [, events, reviewEvents] = await Promise.all([refresh(), history,
+    api(base() + "/events?tail=true&kind=translation_review", {signal: state.reads.signal}),
+  ]);
   if (generation !== state.generation) return;
   state.events = events;
+  state.reviewEvents = [...new Map([...reviewEvents, ...events.filter((e) => e.kind === "translation_review")]
+    .map((event) => [event.id, event])).values()].sort((a, b) => a.id - b.id);
   renderFeed();
   state.stream = new EventSource(
     base() + "/stream?after=" + (events.at(-1)?.id || 0),
@@ -245,6 +255,9 @@ async function selectProject(pid) {
     if (state.events.some((x) => x.id === event.id)) return;
     state.events.push(event);
     state.events = state.events.slice(-600);
+    if (event.kind === "translation_review" && !state.reviewEvents.some((x) => x.id === event.id)) {
+      state.reviewEvents.push(event);
+    }
     const job = state.jobs.find((j) => j.id === event.job);
     if (job && event.kind === "phase") job.progress = event.text;
     if (event.kind === "agent" || (job && event.kind === "phase")) {
@@ -297,7 +310,8 @@ async function refresh() {
   renderTree();
   renderTaskSummary();
   updateScope();
-  $("referenceHint").hidden = files.some((f) => f.kind === "corpus");
+  $("referenceHint").hidden = files.some((f) => f.is_reference);
+  if ($("guideDialog").open) renderGuide();
 }
 function parse(text) {
   try {
@@ -333,8 +347,34 @@ function detailsText(event) {
   }
   return event.text;
 }
+function paragraphProblem(job) {
+  return job.kind === "translate" && /Cannot restructure protected blocks or cross structural boundaries|Keep one translated paragraph per original paragraph/.test(job.result || "");
+}
+function translationReviewCard(events, jobId, expanded, recoverable) {
+  const rounds = events.filter((e) => e.job === jobId && e.kind === "translation_review")
+    .map((e) => ({id: e.id, ...parse(e.text)})).filter((round) => Array.isArray(round.open));
+  if (!rounds.length) return "";
+  return `<section class="translation-review-card" aria-label="审校记录"><h3>审校记录</h3>${rounds.map((round) =>
+    `<details class="review-round" data-review-round="${round.id}" ${expanded.has(String(round.id)) ? "open" : ""}><summary>${esc(round.document)} · 第 ${round.batch} 批 · 第 ${round.round} 轮 · ${round.passed ? "通过" : "待修订"} · 新增 ${round.added.length} · 已修复 ${round.resolved.length} · 待修 ${round.open.length}</summary>
+      ${[...round.open.map((row) => [row, round.added.some((added) => added.id === row.id) ? "发现问题" : "继续复核"]),
+         ...round.resolved.map((row) => [row, "已修复"])].map(([row, status]) => `<div class="review-finding">
+        <strong>${esc(row.paragraph)} · ${status}</strong>
+        <p>${esc(row.reason)}</p><p>验收条件 · ${esc(row.acceptance)}</p>
+        <blockquote>原文 · ${esc(row.source_quote)}</blockquote>
+        ${row.draft_quote ? `<blockquote>发现时译文 · ${esc(row.draft_quote)}</blockquote>` : ""}
+        ${recoverable && round === rounds.at(-1) && status !== "已修复"
+          ? `<button data-retry-revision="${jobId}" data-review-paragraph="${esc(row.paragraph)}">补充修订意见</button>` : ""}
+      </div>`).join("")}
+      ${round.issues.map((issue) => `<p>整批问题 · ${esc(issue)}</p>`).join("")}
+      ${round.suggestions.map((suggestion) => `<p>建议 · ${esc(suggestion)}</p>`).join("")}
+    </details>`).join("")}</section>`;
+}
 function resultText(job) {
   const data = parse(job.result);
+  if (paragraphProblem(job)) {
+    const batch = job.result.match(/第 (\d+) 批/)?.[1];
+    return `${batch ? `第 ${batch} 批 · ` : ""}译文的分段与原文结构冲突。查看冲突段落后，可添加意见并按原结构重试。`;
+  }
   if (!data) return job.result || "";
   return (
     data.message ||
@@ -348,7 +388,7 @@ function renderFeed() {
   renderAgentStatus();
   if (!state.jobs.length) {
     $("feed").innerHTML =
-      '<div class="welcome"><div class="mark">T</div><h1>让文档工作，更专注。</h1><p>上传文档，选择任务。<br>过程在这里展开，成果留在工作空间。</p></div>';
+      '<div class="welcome"><div class="mark">T</div><h1>上传文档，选择任务</h1></div>';
     $("feed").insertAdjacentHTML("beforeend", state.reviews.map(historyReview).join(""));
     bindReviewActions($("feed"));
     renderReviewCards();
@@ -357,7 +397,7 @@ function renderFeed() {
   const feed = $("feed"),
     bottom = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 120;
   const opened = new Set(
-    [...feed.querySelectorAll("details[open]")].map((el) => el.dataset.job),
+    [...feed.querySelectorAll("details[open][data-job]")].map((el) => el.dataset.job),
   );
   const positions = new Map(
     [...feed.querySelectorAll(".steps")].map((el) => [
@@ -365,6 +405,7 @@ function renderFeed() {
       el.scrollTop,
     ]),
   );
+  const expandedReviews = new Set([...feed.querySelectorAll("[data-review-round][open]")].map((el) => el.dataset.reviewRound));
   feed.innerHTML = [...state.jobs]
     .reverse()
     .map((job) => {
@@ -372,7 +413,7 @@ function renderFeed() {
         progress = parse(job.progress) || {};
       const events = state.events
         .filter(
-          (e) => e.job === job.id && !["user", "succeeded"].includes(e.kind),
+          (e) => e.job === job.id && !["user", "succeeded", "translation_review"].includes(e.kind),
         )
         .slice(-100);
       const summary =
@@ -380,6 +421,19 @@ function renderFeed() {
           ? progress.title || "Agent 正在工作"
           : statuses[job.state];
       const isActive = !terminal.has(job.state);
+      const styleRevision = job.kind === "chat" && job.state === "needs_attention" &&
+        state.reviews.some((review) => review.id === payload.review_id && review.kind === "style");
+      const recoverable = ["needs_attention", "failed", "interrupted"].includes(job.state) &&
+        ["chat", "translate", "style", "glossary", "layout", "consistency", "factcheck", "factfix"].includes(job.kind);
+      const reviewDecision = job.kind === "translate" && job.state === "needs_attention" && !paragraphProblem(job) &&
+        /仍未通过审校|修订未产生变化|未提供可执行问题/.test(job.result || "");
+      const recovery = recoverable
+        ? `<div class="revision-recovery">${reviewDecision
+          ? `<button class="primary" data-retry-revision="${job.id}" data-continue-review>继续审校</button>${state.templates.some((template) => template.id === "translate" && template.keep_full_translation)
+            ? `<button data-keep-translation="${job.id}">保留当前译文</button>` : ""}` : ""}
+          <button ${reviewDecision ? "" : 'class="primary"'} data-retry-revision="${job.id}">${styleRevision
+          ? "重新修订" : paragraphProblem(job) ? "查看段落并重试" : job.kind === "translate" ? "添加意见并重试" : "重新提交"}</button><button data-discard-revision="${job.id}">${styleRevision ? "放弃" : "忽略并结束"}</button></div>`
+        : "";
       return `<article class="message user">${esc(payload.message || labels[job.kind])}${payload._style_name ? `<div class="hint">使用风格：${esc(payload._style_name)}</div>` : ""}${payload._glossary_name ? `<div class="hint">使用词表：${esc(payload._glossary_name)}</div>` : ""}${(payload.file_ids || []).map((id) => `<div class="hint">▤ ${esc(state.files.find((f) => f.id === id)?.name || "附件")}</div>`).join("")}</article><article class="message assistant"><div class="assistant-label">${esc(project()?.agent || "Agent")} · ${esc(labels[job.kind] || job.kind)}</div><details class="work-status ${job.state}" data-job="${job.id}" ${opened.has(job.id) ? "open" : ""}><summary><span class="dot"></span>${esc(summary)}<span class="elapsed" data-start="${job.created}" data-active="${isActive}">${isActive ? Math.max(0, Math.floor(Date.now() / 1000 - job.created)) + "s" : ""}</span></summary><div class="steps" data-steps="${job.id}">${progress.detail ? `<div class="step">${esc(progress.detail)}</div>` : ""}${events
         .filter((e) => detailsText(e))
         .map(
@@ -388,7 +442,7 @@ function renderFeed() {
         )
         .join(
           "",
-        )}${isActive ? `<button data-cancel="${job.id}">停止任务</button>` : ""}</div></details>${job.result ? `<div class="result">${esc(resultText(job))}</div>` : ""}${terminal.has(job.state) ? usageLine(job.id) : ""}${state.reviews.filter(r => r.job === job.id).map(historyReview).join("")}${job.kind === "factcheck" && job.state === "succeeded" && state.jobs[0].id === job.id ? `<button class="primary" data-accept="${job.id}">是，生成修订副本</button>` : ""}</article>`;
+        )}${isActive ? `<button data-cancel="${job.id}">停止任务</button>` : ""}</div></details>${translationReviewCard(state.reviewEvents, job.id, expandedReviews, recoverable)}${job.result ? `<div class="result">${esc(resultText(job))}</div>` : ""}${recovery}${terminal.has(job.state) ? usageLine(job.id) : ""}${state.reviews.filter(r => r.job === job.id).map(historyReview).join("")}${job.kind === "factcheck" && job.state === "succeeded" && state.jobs[0].id === job.id ? `<button class="primary" data-accept="${job.id}">是，生成修订副本</button>` : ""}</article>`;
     })
     .join("");
   feed.querySelectorAll("[data-cancel]").forEach(
@@ -398,6 +452,78 @@ function renderFeed() {
           .then(refresh)
           .catch((e) => reportError(e))),
   );
+  feed.querySelectorAll("[data-retry-revision]").forEach((button) => {
+    button.onclick = async () => {
+      const job = state.jobs.find((row) => row.id === button.dataset.retryRevision);
+      if (!job) return;
+      const generation = state.generation;
+      const continueReview = button.hasAttribute("data-continue-review");
+      $("revisionRetryForm").dataset.job = job.id;
+      $("revisionRetryForm").dataset.action = continueReview ? "continue_review" : "retry";
+      $("extraReviewRoundsLabel").hidden = !continueReview;
+      $("extraReviewRounds").disabled = !continueReview;
+      $("extraReviewRounds").value = "2";
+      $("revisionRetryTitle").textContent = continueReview ? "继续审校" : job.kind === "translate" ? "修订并重新审校"
+        : button.textContent === "重新修订" ? "重新修订风格" : `重新提交 · ${labels[job.kind]}`;
+      $("revisionRetryMessage").value = parse(job.payload)?.message || "";
+      if (button.dataset.reviewParagraph) {
+        $("revisionRetryMessage").value += `\n针对 ${button.dataset.reviewParagraph} 的修订意见：`;
+      }
+      $("revisionRetryMessage").required = job.kind === "chat";
+      $("revisionPreserveLabel").hidden = job.kind !== "translate" || continueReview;
+      $("revisionPreserveParagraphs").checked = paragraphProblem(job) || !!parse(job.payload)?.preserve_paragraphs;
+      const problem = $("revisionProblem");
+      problem.hidden = !job.result;
+      problem.textContent = resultText(job);
+      $("revisionRetryError").textContent = "";
+      $("confirmRevisionRetry").disabled = false;
+      $("cancelRevisionRetry").disabled = false;
+      $("revisionRetryDialog").showModal();
+      if (paragraphProblem(job)) {
+        try {
+          const { structure } = await api(base() + `/jobs/${job.id}/recovery`);
+          if (generation !== state.generation || !$("revisionRetryDialog").open ||
+              $("revisionRetryForm").dataset.job !== job.id || !structure?.groups.length) return;
+          problem.innerHTML = `<p>${esc(structure.file || "")} · 第 ${structure.batch} 批</p>` +
+            structure.groups.map((group) => `<details open><summary>原文 ${group.source_count} 段 → 草稿 ${group.draft_count} 段</summary>
+              <div class="recovery-comparison">
+                <div>${group.source.map((row) => `<p><strong>原文第 ${row.position} 段${row.kind === "heading" ? " · 标题" : ""}</strong><br>${esc(row.text)}</p>`).join("")}</div>
+                <div>${group.draft.map((text, index) => `<p><strong>草稿段落 ${index + 1}</strong><br>${esc(text)}</p>`).join("")}</div>
+              </div></details>`).join("");
+        } catch (error) {
+          if (generation === state.generation && $("revisionRetryDialog").open &&
+              $("revisionRetryForm").dataset.job === job.id) reportError(error);
+        }
+      }
+    };
+  });
+  feed.querySelectorAll("[data-keep-translation]").forEach((button) => {
+    button.onclick = async () => {
+      if (!confirm("保留当前批次的译文并继续翻译剩余内容。全文翻译完成后生成待审核 DOCX。")) return;
+      const generation = state.generation;
+      button.disabled = true;
+      try {
+        await resolveRevision(button.dataset.keepTranslation, {action: "keep_draft"});
+        if (generation === state.generation) await refresh();
+      } catch (error) {
+        if (generation === state.generation) reportError(error);
+        button.disabled = false;
+      }
+    };
+  });
+  feed.querySelectorAll("[data-discard-revision]").forEach((button) => {
+    button.onclick = async () => {
+      const generation = state.generation;
+      button.disabled = true;
+      try {
+        await resolveRevision(button.dataset.discardRevision, { action: "discard" });
+        if (generation === state.generation) await refresh();
+      } catch (error) {
+        reportError(error);
+        button.disabled = false;
+      }
+    };
+  });
   feed
     .querySelectorAll("[data-preview]")
     .forEach(
@@ -438,6 +564,51 @@ function renderFeed() {
   renderReviewCards();
   if (bottom) feed.scrollTop = feed.scrollHeight;
 }
+function resolveRevision(id, body) {
+  return api(base() + `/jobs/${id}/resolve`, {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+}
+listen("revisionRetryForm", "submit", async (event) => {
+  event.preventDefault();
+  const generation = state.generation;
+  const message = $("revisionRetryMessage").value.trim();
+  if (!message && $("revisionRetryMessage").required) {
+    $("revisionRetryError").textContent = "请输入修改要求";
+    $("revisionRetryMessage").focus();
+    return;
+  }
+  const button = $("confirmRevisionRetry");
+  if (button.disabled) return;
+  button.disabled = true;
+  $("cancelRevisionRetry").disabled = true;
+  $("revisionRetryError").textContent = "";
+  try {
+    await resolveRevision(event.currentTarget.dataset.job, {
+      action: event.currentTarget.dataset.action || "retry", message,
+      preserve_paragraphs: $("revisionPreserveParagraphs").checked,
+      rounds: $("extraReviewRounds").valueAsNumber,
+    });
+    if (generation !== state.generation) return;
+    $("revisionRetryDialog").close();
+    await refresh();
+    $("feed").scrollTop = $("feed").scrollHeight;
+  } catch (error) {
+    if (generation === state.generation) {
+      if ($("revisionRetryDialog").open) $("revisionRetryError").textContent = error.message;
+      else reportError(error);
+    }
+  } finally {
+    if (generation === state.generation) {
+      button.disabled = false;
+      $("cancelRevisionRetry").disabled = false;
+    }
+  }
+});
+listen("revisionRetryDialog", "cancel", (event) => {
+  if ($("confirmRevisionRetry").disabled) event.preventDefault();
+});
 function renderGlossaryChoice() {
   const choices = state.reviews.filter(
     (r) =>
@@ -487,12 +658,12 @@ function renderStyleChoice() {
             `<option value="${r.id}">${esc(r.name)} · v${r.version}</option>`,
         )
         .join("")
-    : '<option value="generic">通用翻译风格（系统默认，未经语料学习）</option>';
+    : '<option value="generic">通用翻译风格（系统默认）</option>';
   if (choices.some((r) => r.id === previous)) $("styleChoice").value = previous;
   $("styleChoice").disabled = choices.length <= 1;
 }
 const reviewKinds = {style: "学习风格产出", translation: "翻译产出", layout: "排版产出", layout_report: "排版与引文处理报告", consistency: "一致性核查报告", glossary: "专有名词表", report: "其他报告"};
-const reviewStatuses = {pending: "未审核", approved: "已通过", ignored: "已忽略"};
+const reviewStatuses = {pending: "待审核", approved: "已通过", ignored: "已忽略"};
 function historyReview(r) {
   const name = `${r.name} · v${r.version}`;
   return `<section class="history-review ${r.status}" data-history-review="${r.id}" aria-label="${esc(reviewKinds[r.kind])}：${esc(name)}"><span class="review-state">${esc(reviewStatuses[r.status])}</span><span class="review-filename" title="${esc(name)}">${esc(name)}</span><div class="review-actions"><button data-review-preview="${r.file_id}">预览</button>${r.status === "pending" ? `<button class="primary" data-review-approve="${r.id}">${r.kind === "style" ? "逐条审核风格" : r.kind === "translation" ? "原文对照审核" : "审核通过"}</button><button data-review-ignore="${r.id}">忽略</button>${["style", "glossary", "translation"].includes(r.kind) ? `<button data-review-edit="${r.id}">提出修改</button>` : ""}` : r.status === "ignored" ? `<button data-review-restore="${r.id}">恢复审核</button>` : ""}<button data-review-attach="${r.file_id}">附加到本次任务</button></div></section>`;
@@ -536,7 +707,7 @@ function renderReviewCards() {
       if (!entries.length) return "";
       return `<section class="output-group" data-output-kind="${kind}"><h3>${title}<span>${entries.length}</span></h3>${entries.map(r => `<article class="review-card" data-output="${r.file_id}"><strong class="output-filename" title="${esc(r.name)} · v${r.version} · ${reviewStatuses[r.status]}">${esc(r.name)} <small>· v${r.version}</small></strong><div class="output-actions"><button data-review-preview="${r.file_id}">预览</button><button data-review-attach="${r.file_id}">附加到本次任务</button><a href="${base()}/files/${r.file_id}/download" download>下载</a>${status === "pending" ? `<button data-review-jump="${r.id}">前往审核</button>` : status === "ignored" ? `<button data-review-restore="${r.id}">恢复审核</button>` : ""}</div></article>`).join("")}</section>`;
     }).join("");
-    return status === "ignored" ? `<details class="output-status ignored" data-output-status="ignored"><summary>已忽略 · ${rows.length}</summary>${groups}</details>` : `<section class="output-status ${status}" data-output-status="${status}"><h2>${status === "pending" ? "未审核" : "已通过"}<span>${rows.length}</span></h2>${groups}</section>`;
+    return status === "ignored" ? `<details class="output-status ignored" data-output-status="ignored"><summary>已忽略 · ${rows.length}</summary>${groups}</details>` : `<section class="output-status ${status}" data-output-status="${status}"><h2>${status === "pending" ? "待审核" : "已通过"}<span>${rows.length}</span></h2>${groups}</section>`;
   }).join("") || '<div class="empty">任务完成后，产出会显示在这里</div>';
   bindReviewActions(box);
   box.querySelectorAll("[data-review-jump]").forEach(el => el.onclick = () => {
@@ -568,14 +739,14 @@ const number = value => Number(value || 0).toLocaleString("zh-CN");
 const money = value => `¥${Number(value || 0).toFixed(6)}`;
 function usageLine(jid) {
   const u = state.usage?.jobs[jid];
-  if (!u || (!u.reported_calls && (u.calls || !u.tracking))) return '<div class="task-usage">Token 用量未记录，暂无费用估算</div>';
+  if (!u || (!u.reported_calls && (u.calls || !u.tracking))) return '<div class="task-usage">Token 用量待记录</div>';
   const partial = u.incomplete_calls || !u.tracking;
-  return `<div class="task-usage" data-usage-job="${jid}"><strong>${number(u.total_tokens)} Token · 预估 ${money(u.estimated_cny)}</strong><span>输入 ${number(u.input_tokens)}（缓存 ${number(u.cached_input_tokens)}） · 输出 ${number(u.output_tokens)} · Kimi K3 标准${partial ? " · 用量不完整，仅统计已报告部分" : ""}</span></div>`;
+  return `<div class="task-usage" data-usage-job="${jid}"><strong>${number(u.total_tokens)} Token · 预估 ${money(u.estimated_cny)}</strong><span>输入 ${number(u.input_tokens)}（缓存 ${number(u.cached_input_tokens)}） · 输出 ${number(u.output_tokens)} · Kimi K3 标准${partial ? " · 部分用量" : ""}</span></div>`;
 }
 function renderAgentUsage() {
   const u = state.usage?.total, p = state.usage?.pricing;
   if (!u || !p) { $("agentUsage").textContent = "正在读取用量…"; return; }
-  $("agentUsage").innerHTML = `<h3>累计用量 · ${esc(project()?.name)}</h3><div class="usage-totals"><strong>${number(u.total_tokens)}<small>Token</small></strong><strong>${money(u.estimated_cny)}<small>统一费用预估</small></strong></div><p>输入 ${number(u.input_tokens)} · 其中缓存 ${number(u.cached_input_tokens)}<br>输出 ${number(u.output_tokens)} · ${number(u.calls)} 次引擎调用</p>${u.incomplete_calls || u.untracked_jobs ? '<p class="usage-warning">部分调用或历史任务未提供完整用量，以上仅累计已报告部分。</p>' : ''}<p class="hint">Kimi K3 / 每百万 Token：输入 ¥${p.input}、缓存命中 ¥${p.cached_input}、输出 ¥${p.output}。${esc(p.note)}<br><a href="${esc(p.source)}" target="_blank" rel="noopener noreferrer">官方价格</a> · 核对于 ${esc(p.checked_on)}</p>`;
+  $("agentUsage").innerHTML = `<h3>累计用量 · ${esc(project()?.name)}</h3><div class="usage-totals"><strong>${number(u.total_tokens)}<small>Token</small></strong><strong>${money(u.estimated_cny)}<small>统一费用预估</small></strong></div><p>输入 ${number(u.input_tokens)} · 其中缓存 ${number(u.cached_input_tokens)}<br>输出 ${number(u.output_tokens)} · ${number(u.calls)} 次引擎调用</p>${u.incomplete_calls || u.untracked_jobs ? '<p class="usage-warning">累计已记录的用量。</p>' : ''}<p class="hint">Kimi K3 / 每百万 Token：输入 ¥${p.input}、缓存命中 ¥${p.cached_input}、输出 ¥${p.output}。${esc(p.note)}<br><a href="${esc(p.source)}" target="_blank" rel="noopener noreferrer">官方价格</a> · 核对于 ${esc(p.checked_on)}</p>`;
 }
 function selectReview(id) {
   const row = state.reviews.find((r) => r.id === id);
@@ -613,7 +784,7 @@ function renderTree() {
     }
     node.files.push(file);
   }
-  const fileRow = f => `<div class="file-row"><button data-file="${f.id}" title="${esc(f.path)}">▤ ${esc(fileTitle(f))}</button><button class="pick" data-pick="${f.id}" title="附加到本次任务">＋</button>${f.kind === "corpus" ? `<button class="pick" data-remove="${f.id}" title="删除参考语料">×</button>` : ""}</div>`;
+  const fileRow = f => `<div class="file-row"><button data-file="${f.id}" title="${esc(f.path)}">▤ ${esc(fileTitle(f))}${f.is_reference ? ' <small class="hint">参考文档</small>' : ''}</button><button class="pick" data-pick="${f.id}" title="附加到本次任务">＋</button>${f.kind === "corpus" ? `<button class="pick" data-remove="${f.id}" title="删除参考语料">×</button>` : ""}</div>`;
   const folderLabels = {sources: "sources · 上传文档", corpus: "corpus · 参考文档", runs: "runs · 任务文件", outputs: "outputs · 译文", styles: "styles · 翻译风格", glossaries: "glossaries · 专有名词"};
   function folder(node, prefix = "") {
     return [...node.folders].sort(([a], [b]) => a.localeCompare(b)).map(([name, child]) => {
@@ -653,7 +824,7 @@ function renderTree() {
             const request = ++state.previewRequest;
             const url = base() + "/artifact/" + a.path;
             const response = await fetch(url, { signal: state.reads.signal });
-            if (!response.ok) throw new Error("无法读取任务文件");
+            if (!response.ok) throw new Error("任务文件读取失败");
             const content = await response.text();
             if (
               generation !== state.generation ||
@@ -781,7 +952,7 @@ function updateScope() {
   );
   $("scope").textContent = !selected.length
     ? "请上传文件，或从文档库、产出和对话历史附加本次处理的文件"
-    : "仅处理本次附加的文件 · 提交后附件区清空";
+    : "本次处理所选文件 · 提交后清空附件";
 }
 function renderAttachments() {
   $("attachments").innerHTML = [...state.selected]
@@ -823,6 +994,10 @@ function showPreview() {
   const review = state.reviews.find(
     (r) => state.preview.download === base() + `/files/${r.file_id}/download`,
   );
+  $("previewStyleRules").hidden = review?.kind !== "style";
+  $("previewStyleRules").onclick = () => {
+    if (review?.kind === "style") openStyleRules(review.id, true).catch(reportError);
+  };
   $("reviseVersion").hidden = !review || !["style", "glossary", "translation"].includes(review.kind);
   $("reviseVersion").onclick = () => { if (review) { closePreview(); selectReview(review.id); } };
   $("translationReviewActions").hidden = state.preview.type !== "comparison" || review?.status !== "pending";
@@ -834,6 +1009,7 @@ function showPreview() {
       $("ignoreTranslation").disabled = true;
       try {
         await api(url + `/reviews/${review.id}/${action}`, {method: "POST", body: "{}"});
+        if (action === "approve") saveGuidePreferences({ stopped: true });
         if (generation !== state.generation) return;
         if (state.preview === preview) closePreview();
         await refresh();
@@ -922,7 +1098,7 @@ function renderPreview(source, capture = true) {
   $("renderTab").textContent = p.type === "comparison" ? "原文对照" : "预览";
   if (p.type === "comparison") {
     if (!p.paragraphs.length) {
-      body.innerHTML = `<p role="alert">暂时无法展示原文对照：${esc(p.error || "缺少段落对应记录")}。请下载核对；当前窗口暂不能审核通过。</p>`;
+      body.innerHTML = `<p role="alert">${esc(p.error || "缺少段落对应记录")}。下载译文核对。</p>`;
       return;
     }
     const texts = (values, fallback) => (values || [fallback || ""]).map(text => `<p class="doc-paragraph">${esc(text)}</p>`).join("");
@@ -1214,13 +1390,16 @@ function uploadFile(pid, file, item) {
       try {
         data = JSON.parse(xhr.responseText);
       } catch {
-        reject(new Error("服务器返回了无法读取的响应"));
+        const message = xhr.status === 413 ? "上传文件过大，请拆分后重试"
+          : xhr.status >= 500 ? `上传服务出错（HTTP ${xhr.status}），请重试`
+          : `上传响应异常（HTTP ${xhr.status}）`;
+        reject(new Error(message));
         return;
       }
       if (xhr.status >= 200 && xhr.status < 300) resolve(data);
       else
         reject(
-          new Error(typeof data.detail === "string" ? data.detail : "上传失败"),
+          new Error(typeof data?.detail === "string" ? data.detail : `上传失败（HTTP ${xhr.status}）`),
         );
     };
     xhr.onerror = () => reject(new Error("网络中断，请检查文件区后重试"));
@@ -1277,7 +1456,7 @@ listen("pickFiles", "click", () => {
       )
       .map(
         (f) =>
-          `<label><input type="checkbox" data-choose="${f.id}" ${state.selected.has(f.id) ? "checked" : ""}>${esc(f.name)}</label>`,
+          `<label><input type="checkbox" data-choose="${f.id}" ${state.selected.has(f.id) ? "checked" : ""}>${esc(f.name)}${f.is_reference ? ' <small class="hint">参考文档</small>' : ''}</label>`,
       )
       .join("") || '<p class="hint">尚无可选文件，请先上传。</p>';
   $("fileChoices")
@@ -1353,7 +1532,7 @@ function renderTaskSummary() {
 function openTaskOptions() {
   taskOptionSnapshot = [$("preset").value, $("styleChoice").value, $("glossaryChoice").value, $("consistencySource").value];
   $("taskDialogTitle").textContent = labels[state.kind] + " · 任务选项";
-  $("taskDialogHint").textContent = state.kind === "layout" ? "选择排版样式，结果将作为未审核产出保存。" : state.kind === "consistency" ? "附加一份待检查译文。项目译文自动关联原文；外部译文请从文档库选择原文。仅生成报告，不改写文档。" : "选择已审核的翻译资源，用于本次翻译。";
+  $("taskDialogHint").textContent = state.kind === "layout" ? "选择排版样式，产出进入待审核列表。" : state.kind === "consistency" ? "附加一份译文以生成一致性报告。项目译文自动关联原文，外部译文需从文档库选择原文。" : "选择已审核的翻译资源，用于本次翻译。";
   $("taskDialog").showModal();
 }
 listen("taskOptions", "click", openTaskOptions);
@@ -1432,6 +1611,161 @@ setInterval(() => {
           ) + "s"),
     );
 }, 1000);
+
+const guideKey = "transmux-v2-guide";
+const guideCooldown = 7 * 24 * 60 * 60 * 1000;
+let guideFallback = {};
+function guidePreferences() {
+  try {
+    return { ...JSON.parse(localStorage.getItem(guideKey)), ...guideFallback };
+  } catch {
+    return guideFallback;
+  }
+}
+function saveGuidePreferences(changes) {
+  const next = { ...guidePreferences(), ...changes };
+  try {
+    localStorage.setItem(guideKey, JSON.stringify(next));
+    guideFallback = {};
+  } catch {
+    guideFallback = next;
+  }
+}
+function approvedReview(reviews, kind) {
+  return reviews.some((r) => r.kind === kind && r.status === "approved");
+}
+function guideStep() {
+  if (!state.pid) {
+    return {
+      step: 0,
+      instructions: "选择引擎和目标语言。两项创建后固定，模型可以稍后调整。",
+      label: "创建 Agent",
+      action: () => $("newWorkspace").click(),
+    };
+  }
+  if (approvedReview(state.reviews, "translation")) {
+    return {
+      instructions: "这个 Agent 已有审核通过的译文。可在产出栏重新打开或下载。",
+    };
+  }
+  const translation = state.reviews.find((r) => r.kind === "translation" && r.status === "pending");
+  if (translation) {
+    return {
+      step: 3,
+      instructions: "打开译文并对照原文。确认后点击「审核通过」，也可以先提出修改或下载草稿。",
+      label: "打开原文对照",
+      action: () => openFile(translation.file_id),
+    };
+  }
+  const activeJob = (kind) => state.jobs.find((job) => job.kind === kind && !terminal.has(job.state));
+  const translationJob = activeJob("translate");
+  const learning = !translationJob && !guidePreferences().skippedStyle
+    && !approvedReview(state.reviews, "style");
+  const step = learning ? 1 : 2;
+  const review = learning && state.reviews.find((r) => r.kind === "style" && r.status === "pending");
+  if (review) {
+    return {
+      step,
+      instructions: "预览提取规则和原文出处，逐条选择认可的规则。审核后生成的翻译风格可用于后续翻译。",
+      label: "逐条审核风格",
+      action: () => openStyleRules(review.id),
+    };
+  }
+  const job = learning ? activeJob("style") : translationJob;
+  if (job) {
+    return {
+      step,
+      instructions: learning ? "Agent 正在学习参考文档。完成后会生成独立的待审核风格。"
+        : "Agent 正在处理这次翻译。完成后，可从产出栏打开待审核译文。",
+      label: "查看任务进度",
+      action: () => {
+        const progress = $("feed").querySelector(`[data-job="${CSS.escape(job.id)}"]`);
+        if (!progress) return;
+        progress.open = true;
+        progress.scrollIntoView({ block: "center" });
+        progress.querySelector("summary").focus({ preventScroll: true });
+      },
+    };
+  }
+  const attached = [...state.selected].some(([id, role]) =>
+    role === "document" && state.files.some((f) => f.id === id));
+  return {
+    step,
+    instructions: learning
+      ? "上传或附加与目标语言相同的参考文档，再选择「学习」。Agent 会提取待审核的翻译风格。"
+      : "上传或附加要翻译的文档，再选择「翻译」。可以使用通用翻译风格，也可以选已审核的风格。",
+    label: attached ? (learning ? "开始学习" : "选择翻译选项") : (learning ? "上传参考文档" : "上传待译文档"),
+    action: attached ? () => launchTemplate(learning ? "style" : "translate") : () => $("attach").click(),
+    attachFromLibrary: !attached,
+  };
+}
+function renderGuide() {
+  const guide = guideStep();
+  $("guideDialog").querySelectorAll(".guide-steps li").forEach((el, i) => {
+    if (i === guide.step) el.setAttribute("aria-current", "step");
+    else el.removeAttribute("aria-current");
+  });
+  $("guideInstructions").textContent = guide.instructions;
+  $("guidePrimary").hidden = !guide.action;
+  $("guidePrimary").textContent = guide.label || "";
+  $("guideLibrary").hidden = !guide.attachFromLibrary;
+  $("guideSkipStyle").hidden = guide.step !== 1;
+  $("guideStop").hidden = !!guidePreferences().stopped || guide.step === undefined;
+}
+function showGuide() {
+  renderGuide();
+  $("guideDialog").showModal();
+}
+listen("openGuide", "click", showGuide);
+listen("guidePrimary", "click", () => {
+  const guide = guideStep();
+  $("guideDialog").close();
+  return guide.action?.();
+});
+listen("guideLibrary", "click", () => {
+  $("guideDialog").close();
+  $("pickFiles").click();
+});
+listen("guideSkipStyle", "click", () => {
+  saveGuidePreferences({ skippedStyle: true });
+  renderGuide();
+  $("guidePrimary").focus();
+});
+listen("guideStop", "click", () => {
+  saveGuidePreferences({ stopped: true });
+  $("guideDialog").close();
+});
+
+let startupInteracted = false;
+const recordStartupInteraction = () => { startupInteracted = true; };
+for (const event of ["pointerdown", "keydown"]) {
+  document.addEventListener(event, recordStartupInteraction, { capture: true, once: true });
+}
+function autoGuideDue() {
+  const { stopped, lastAutoAt } = guidePreferences();
+  return !stopped && (!Number.isFinite(lastAutoAt) || Date.now() - lastAutoAt >= guideCooldown);
+}
+function canOpenGuideAutomatically() {
+  return !startupInteracted && autoGuideDue() && !document.querySelector("dialog[open]")
+    && !state.jobs.some((job) => !terminal.has(job.state));
+}
+async function maybeOpenGuide() {
+  if (!canOpenGuideAutomatically() || approvedReview(state.reviews, "translation")) return;
+  // The review endpoint is scoped to one Agent. Avoid asking experienced users
+  // to repeat onboarding when they last opened a different Agent.
+  for (const { id } of state.pid ? state.projects : []) {
+    if (id === state.pid) continue;
+    try {
+      if (approvedReview(await api(`/api/projects/${id}/reviews`), "translation")) return;
+    } catch {
+      return;
+    }
+    if (!canOpenGuideAutomatically()) return;
+  }
+  if (!canOpenGuideAutomatically()) return;
+  showGuide();
+  saveGuidePreferences({ lastAutoAt: Date.now() });
+}
 async function start() {
   state.templates = await api("/api/templates");
   $("templates").innerHTML = state.templates
@@ -1444,12 +1778,15 @@ async function start() {
     .forEach((el) => (el.onclick = () => launchTemplate(el.dataset.kind)));
   await loadProjects();
   const saved = localStorage.getItem("transmux-v2-workspace");
-  if (state.projects.length)
-    await selectProject(
-      state.projects.some((p) => p.id === saved) ? saved : state.projects[0].id,
-    );
+  if (state.projects.some((p) => p.id === saved)) await selectProject(saved);
+  await maybeOpenGuide();
 }
-start().catch((e) => reportError(e));
+listen("welcomeCreateAgent", "click", () => $("newWorkspace").click());
+start().catch(reportError).finally(() => {
+  for (const event of ["pointerdown", "keydown"]) {
+    document.removeEventListener(event, recordStartupInteraction, true);
+  }
+});
 
 // Keep the library entries beneath the Agent; show their content only in a dialog.
 libraryElement.querySelectorAll('[data-library]').forEach(button => button.onclick = () => {
@@ -1460,16 +1797,32 @@ libraryElement.querySelectorAll('[data-library]').forEach(button => button.oncli
   $('libraryDialog').showModal();
 });
 let styleRuleReview = null;
-async function openStyleRules(rid) {
+async function openStyleRules(rid, readOnly = false) {
   const generation = state.generation;
   const review = await api(base() + `/reviews/${rid}`);
   if (generation !== state.generation) return;
+  const editable = !readOnly && review.status === 'pending';
   const entries = review.entries ? JSON.parse(review.entries) : [{id: 'legacy', text: review.content, evidence: []}];
-  styleRuleReview = {rid, generation, structured: !!review.entries};
-  $('styleRulesList').innerHTML = entries.map(row => `<article class="style-rule"><label><input type="checkbox" data-style-rule="${esc(row.id)}" checked><strong>${esc(row.text)}</strong></label>${row.evidence.map(e => `<div class="style-evidence"><span>${esc(e.source)} · 段落 ${esc(e.paragraph)}</span><blockquote>${esc(e.quote)}</blockquote></div>`).join('') || '<p class="hint">历史风格未记录逐条出处，请核对后确认。</p>'}</article>`).join('');
+  styleRuleReview = editable ? {rid, generation, structured: !!review.entries} : null;
+  $('styleRulesTitle').textContent = editable ? '逐条审核翻译风格' : '翻译风格规则';
+  $('styleRulesHint').hidden = !editable;
+  $('styleRulesSelectAll').hidden = !editable;
+  $('approveStyleRules').hidden = !editable;
+  $('closeStyleRules').textContent = editable ? '取消' : '关闭';
+  $('styleRulesList').innerHTML = entries.filter(row => review.status !== 'approved' || row.selected !== false).map(row => {
+    const text = `<strong>${esc(row.text)}</strong>`;
+    const heading = editable
+      ? `<label><input type="checkbox" data-style-rule="${esc(row.id)}" checked>${text}</label>`
+      : text;
+    const explanation = row.explanation_zh
+      ? `<p class="style-explanation" lang="zh-CN"><strong>中文解释</strong> ${esc(row.explanation_zh)}</p>`
+      : '';
+    const evidence = row.evidence.map(e => `<div class="style-evidence"><span>${esc(e.source)} · 段落 ${esc(e.paragraph)}</span><blockquote>${esc(e.quote)}</blockquote></div>`).join('');
+    return `<article class="style-rule">${heading}${explanation}${evidence}</article>`;
+  }).join('');
   $('selectAllStyleRules').checked = true;
   $('selectAllStyleRules').indeterminate = false;
-  $('approveStyleRules').disabled = false;
+  $('approveStyleRules').disabled = !editable;
   $('styleRulesList').onchange = updateRuleSelection;
   $('styleRulesDialog').showModal();
 }

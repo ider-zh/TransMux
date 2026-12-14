@@ -1,197 +1,47 @@
 <!doctype html>
 <html lang="zh-CN">
-  <head>
-    <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width,initial-scale=1" />
-    <title>TransMux · Agents</title>
-    <link rel="stylesheet" href="/style.css" />
-  </head>
-  <body>
-    <div id="app">
-      <aside class="sidebar">
-        <a class="brand" href="/">TransMux <span>agents</span></a
-        ><button id="newWorkspace" class="new-workspace">
-          ＋ New Agent
-        </button>
-        <div class="eyebrow">我的 AGENTS</div>
-        <nav id="workspaces" aria-label="Agent 列表"></nav>
-        <section id="agentLibrary" hidden>
-          <button type="button" data-library="documents">▤ 文档库 <span id="libraryCount"></span></button>
-          <button type="button" data-library="resources">▧ 翻译资源库</button>
-        </section>
-        <footer>
-          文档工作，从一次对话开始。<br /><span>翻译 · 排版 · 核查</span>
-        </footer>
-      </aside>
-      <main class="conversation">
-        <header>
-          <div>
-            <strong id="workspaceName">欢迎使用 TransMux</strong
-            ><small id="workspaceInfo">新建 Agent，开始处理文档</small>
-          </div>
-          <div class="header-actions">
-            <span id="agentStatus" class="agent-status" role="status">未选择 Agent</span>
-            <label id="agentLabel" for="model">模型</label
-            ><select id="model" aria-label="切换模型"></select
-            ><button
-              id="settings"
-              title="Agent 设置"
-              aria-label="Agent 设置"
-            >
-              ⋯
-            </button>
-          </div>
-        </header>
-        <div class="task-desk">
-          <section class="upload-zone" aria-label="文档上传区">
-
-            <div class="upload-actions"><button type="button" id="attach">↑ 上传文件</button><button type="button" id="pickFiles">＋ 从文档库附加</button></div>
-            <p class="hint">DOC / DOCX / PDF / TXT / Markdown · 单文件 25 MB</p>
-            <div id="uploadProgress" aria-live="polite" hidden></div>
-            <div id="attachments" class="attachments"></div>
-            <input id="fileInput" type="file" multiple accept=".doc,.docx,.pdf,.txt,.md" hidden />
-          </section>
-
-          <div id="templates" class="templates"></div>
-          <div id="taskWarning" role="alert" hidden></div>
-          <div id="referenceHint" class="hint" hidden>上传参考文档，选择“学习”，积累 Agent 的翻译风格。</div>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="TransMux 文档翻译与审校工作台">
+  <title>TransMux · 文档翻译与审校</title>
+  <link rel="stylesheet" href="/home.css">
+</head>
+<body>
+  <header class="site-header shell">
+    <a class="brand" href="/">TransMux</a>
+    <a class="header-link" href="/workspace/">进入工作台 <span aria-hidden="true">↗</span></a>
+  </header>
+  <main class="shell">
+    <section class="hero" aria-labelledby="home-title">
+      <div class="hero-copy">
+        <h1 id="home-title">翻译文档，<br>逐段核对</h1>
+        <p>上传文档，选择翻译风格。翻译完成后，对照原文和译文，逐条查看审校发现的问题与修订结果。</p>
+        <div class="hero-actions">
+          <a class="primary-link" href="/workspace/">进入工作台 <span aria-hidden="true">→</span></a>
+          <a class="text-link" href="#workflow">了解使用流程</a>
         </div>
-        <div id="feed" class="feed" aria-live="polite">
-          <div class="welcome">
-            <div class="mark">T</div>
-            <h1>让文档工作，更专注。</h1>
-            <p>上传文档，选择任务。<br />过程在这里展开，成果留在工作空间。</p>
-          </div>
-        </div>
-        <div class="composer-area">
-          <form id="composer">
-            <div id="reviewTarget" class="hint" hidden></div>
-            <div id="taskSummary" class="hint" hidden></div>
-            <textarea
-              id="prompt"
-              rows="2"
-              placeholder="描述这次想完成的工作…"
-              aria-label="任务要求"
-            ></textarea>
-            <div class="composer-toolbar">
-              <div><button type="button" id="taskOptions" hidden>任务选项</button><button type="button" id="clearTask" hidden>退出任务</button></div>
-              <button type="submit" id="send" class="primary">开始 ↑</button>
-            </div>
-          </form>
-          <div class="composer-note" id="scope">
-            仅处理本次附加或明确选中的文件
-          </div>
-        </div>
-      </main>
-      <aside class="workspace">
-        <header><div><strong>产出</strong><small>每个版本，由你确认</small></div><button id="toggleTree" aria-label="刷新产出">↻</button></header>
-        <div id="outputs" class="outputs"><div class="empty">任务完成后，产出会显示在这里</div></div>
-      </aside>
-    </div>
-    <dialog id="libraryDialog" aria-labelledby="libraryTitle">
-      <h2 id="libraryTitle">文档库</h2>
-      <div id="tree" class="tree"></div><div id="resources" hidden></div>
-      <div class="dialog-actions"><button data-close>关闭</button></div>
-    </dialog>
-    <dialog id="styleRulesDialog" aria-labelledby="styleRulesTitle">
-      <h2 id="styleRulesTitle">逐条审核翻译风格</h2>
-      <p class="hint">默认全选，请保留认可的规则。仅选中规则会写入翻译风格 Markdown。</p>
-      <label><input id="selectAllStyleRules" type="checkbox" checked> 全选规则</label>
-      <div id="styleRulesList"></div>
-      <div class="dialog-actions"><button data-close>取消</button><button id="approveStyleRules" class="primary">生成翻译风格 Markdown</button></div>
-    </dialog>
-    <dialog id="previewDialog" aria-label="文档预览">
-        <section id="preview" hidden>
-          <div class="preview-heading">
-            <strong id="previewName"></strong
-            ><button id="closePreview" aria-label="关闭预览">×</button>
-          </div>
-          <div class="preview-toolbar">
-            <button id="renderTab" class="active">预览</button
-            ><button id="sourceTab">原文</button
-            ><button id="reviseVersion" hidden>修改此版本</button
-            ><button id="historyButton" hidden>历史</button
-            ><button id="saveConfig" class="primary" hidden>保存</button
-            ><a id="download" download>下载 ↗</a>
-          </div>
-          <div id="previewBody"></div>
-          <div id="translationReviewActions" class="dialog-actions" hidden>
-            <span class="hint">对照原文检查当前译文后审核</span>
-            <button id="ignoreTranslation">忽略</button>
-            <button id="approveTranslation" class="primary">审核通过</button>
-          </div>
-        </section>
-    </dialog>
-    <dialog id="createDialog">
-      <form id="createForm">
-        <h2>New Agent</h2><p class="hint">每个 Agent 拥有独立的文档库、翻译资源和任务记录。</p>
-        <label
-          >Agent name<input
-            name="name"
-            required
-            maxlength="100"
-            placeholder="例如：论文英译" /></label
-        ><label
-          >引擎<select name="agent" id="createAgent">
-            <option value="codex">Codex</option>
-            <option value="codebuddy">CodeBuddy</option>
-          </select></label
-        ><label
-          >目标语言<select name="target_language">
-            <option value="en">English</option>
-            <option value="zh-CN">简体中文</option>
-          </select></label
-        >
-        <label
-          >默认模型<select name="model" id="createModel">
-            <option value="">沿用 Agent 默认模型</option>
-          </select></label
-        >
-        <div>
-          <button type="button" id="refreshCreateModels">刷新模型列表</button
-          ><span id="createModelsStatus" class="hint" role="status"></span>
-        </div>
-        <p class="hint">引擎与目标语言创建后固定；模型可随时调整。</p>
-        <div class="dialog-actions">
-          <button type="button" data-close>取消</button
-          ><button class="primary">创建 Agent</button>
-        </div>
-      </form>
-    </dialog>
-    <dialog id="taskDialog">
-      <h2 id="taskDialogTitle">任务选项</h2>
-      <p id="taskDialogHint" class="hint"></p>
-      <label id="styleChoiceLabel" hidden>翻译风格<select id="styleChoice" aria-label="翻译风格"></select></label>
-      <label id="glossaryChoiceLabel" hidden>专有名词表<select id="glossaryChoice" aria-label="专有名词表"></select></label>
-      <label id="presetLabel" hidden>排版样式<select id="preset" aria-label="排版预设"><option value="original">保留原格式（不重写引文）</option><option value="jcst-submit">JCST · 投稿版</option><option value="jcst">JCST · 出版版</option><option value="ieee-access">IEEE Access</option></select></label>
-      <label id="consistencySourceLabel" hidden>原文<select id="consistencySource" aria-label="一致性检查原文"><option value="">自动使用项目译文的原文</option></select></label>
-      <div class="dialog-actions"><button id="cancelTaskOptions" type="button">取消</button><button id="confirmTaskOptions" class="primary" type="button">确认并开始任务</button></div>
-    </dialog>
-    <dialog id="filesDialog">
-      <h2>从文档库附加</h2>
-      <div id="fileChoices"></div>
-      <div class="dialog-actions"><button data-close>完成</button></div>
-    </dialog>
-    <dialog id="settingsDialog">
-      <h2>Agent 设置</h2>
-      <section id="agentUsage" class="usage-panel" aria-live="polite"><p>正在读取用量…</p></section>
-      <p>删除将移除这个 Agent 及其工作区的文件与历史。</p>
-      <input
-        id="deleteName"
-        placeholder="输入Agent 全名以确认"
-        aria-label="确认 Agent 名称"
-      />
-      <div class="dialog-actions">
-        <button data-close>返回</button
-        ><button id="deleteWorkspace" class="danger">删除 Agent</button>
       </div>
-    </dialog>
-    <dialog id="historyDialog">
-      <h2>历史快照</h2>
-      <div id="historyList"></div>
-      <div class="dialog-actions"><button data-close>关闭</button></div>
-    </dialog>
-    <div id="toast" role="alert" hidden></div>
-    <script src="/app.js" type="module"></script>
-  </body>
+      <figure class="example">
+        <figcaption>原译对照示例</figcaption>
+        <div class="example-text">
+          <div><h2>原文</h2><p>本章从一个日常例子出发，说明记忆如何组织经验。</p></div>
+          <div lang="en"><h2 lang="zh-CN">译文</h2><p>This chapter starts with an everyday example to show how memory organizes experience.</p></div>
+        </div>
+        <div class="example-review">
+          <h2>审校记录</h2>
+          <p>保留「日常例子」，体现作者从熟悉的经验切入。</p>
+        </div>
+      </figure>
+    </section>
+    <section id="workflow" class="workflow" aria-labelledby="workflow-title">
+      <h2 id="workflow-title">使用流程</h2>
+      <ol>
+        <li><h3>创建 Agent</h3><p>选择翻译引擎和目标语言，建立一个文档工作区。</p></li>
+        <li><h3>上传并翻译</h3><p>上传待译文档，直接使用通用风格，或先用参考文档学习并审核自己的翻译风格。</p></li>
+        <li><h3>核对并导出</h3><p>查看原译对照、审校依据和每轮修订结果，确认后下载 DOCX，也可按期刊模板排版。</p></li>
+      </ol>
+    </section>
+  </main>
+</body>
 </html>

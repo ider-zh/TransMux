@@ -187,13 +187,13 @@ async def export_original(worker, job, payload):
             "schema_version": 2, "template": ORIGINAL if template == 'original' else PRESETS[template], "source_file": file["id"], "source_name": file["name"],
             "source_sha256": digest, "docx_sha256": output_digest, "pdf": renderer is not None,
             "renderer": renderer, "issues": issues, "checks": [{"id": "unchanged_docx", "passed": True,
-            "message": "导出 DOCX 与输入文件字节完全一致；未修改内容、排版或引文。"}],
-            "notice": "PDF 为转换预览，字体替代与分页可能和 Word 不同，请检查图片、表格和公式。未执行期刊模板或文献核验。",
+            "message": "导出 DOCX 与输入文件逐字节一致。"}],
+            "notice": "原格式导出",
         }
         if details:
             manifest.update(details)
             manifest['issues'] = issues + [finding['message'] for finding in details['findings']]
-            manifest['notice'] = '基于官方 Word 模板生成的期刊排版草稿，未核验文献信息，不代表全部期刊要求已满足。请审阅结构、字体替代、复杂对象与分页。'
+            manifest['notice'] = '基于官方 Word 模板生成的期刊排版草稿'
         manifest['status'] = 'docx_only' if not renderer else 'draft' if details and details['findings'] else 'ready'
         if renderer:
             manifest["pdf_sha256"] = hashlib.sha256((staging / "document.pdf").read_bytes()).hexdigest()

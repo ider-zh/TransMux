@@ -101,7 +101,15 @@ textarea:focus-visible {
   background: #fff;
   border: 1px solid var(--border);
   padding: 12px;
-  margin-bottom: 30px;
+}
+.sidebar-actions {
+  display: grid;
+  gap: 4px;
+  margin-bottom: 20px;
+}
+#openGuide {
+  text-align: left;
+  color: #365342;
 }
 .eyebrow {
   font-size: 11px;
@@ -285,6 +293,16 @@ footer span {
 .result {
   white-space: pre-wrap;
 }
+.revision-recovery {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+}
+#revisionRetryMessage { width: 100%; resize: vertical; }
+#revisionRetryError:empty { display: none; }
+#revisionProblem { max-height: 35vh; overflow: auto; overflow-wrap: anywhere; }
+.recovery-comparison { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr)); gap: 16px; }
 .composer-area {
   padding: 12px 24px 18px;
   max-width: 900px;
@@ -558,6 +576,40 @@ dialog h2 {
   font-size: 21px;
   font-weight: 500;
   margin-top: 0;
+}
+.guide-steps {
+  margin: 0 0 16px;
+  padding-inline-start: 28px;
+}
+.guide-steps li {
+  padding: 5px 8px;
+  border-radius: 8px;
+}
+.guide-steps li[aria-current="step"] {
+  background: #e7f0e8;
+  color: #234d37;
+  font-weight: 650;
+}
+.guide-steps span {
+  font-size: 12px;
+  font-weight: 400;
+  color: #5b685f;
+}
+#guideInstructions {
+  line-height: 1.6;
+  margin: 0 0 10px;
+}
+.guide-actions,
+.guide-footer {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.guide-footer {
+  justify-content: flex-end;
+  border-top: 1px solid var(--border);
+  margin-top: 18px;
+  padding-top: 10px;
 }
 dialog label {
   display: block;
@@ -907,7 +959,7 @@ dialog label select {
   .sidebar { max-height: 42dvh; padding: 14px; }
   .brand { font-size: 20px; padding-bottom: 10px; }
   .brand span, .sidebar footer { display: none; }
-  .new-workspace { margin-bottom: 12px; }
+  .sidebar-actions { margin-bottom: 12px; }
   #workspaces { display: flex; flex-wrap: wrap; padding-bottom: 6px; }
   #workspaces [data-project] { width: auto; max-width: 100%; font-size: 12px; }
   #agentLibrary { max-height: 160px; overflow: auto; }
@@ -996,6 +1048,8 @@ dialog label select {
 .style-rule { padding:16px 0; border-bottom:1px solid var(--border, #ddd); }
 .style-rule label { display:flex; align-items:flex-start; gap:10px; }
 .style-rule input, #selectAllStyleRules { width:auto; flex-shrink:0; }
+.style-explanation { margin:10px 0 0; font-size:13px; white-space:pre-wrap; }
+.style-explanation strong { margin-right:5px; }
 .style-evidence { margin:12px 0 0 26px; font-size:13px; }
 .style-evidence blockquote { margin:6px 0; padding:8px 12px; border-left:3px solid #bcc8bf; white-space:pre-wrap; }
 #libraryDialog .tree { max-height:none; }
@@ -1040,3 +1094,13 @@ dialog label select {
   .review-card .output-filename { flex-basis: 100%; }
   .output-actions { margin-left: auto; }
 }
+
+.translation-review-card { margin: 12px 0; }
+.translation-review-card h3 { margin: 0 0 6px; font-size: 1rem; }
+.review-round { border: 1px solid var(--line, #ddd); border-radius: 8px; margin: 6px 0; padding: 8px 12px; }
+.review-round summary { cursor: pointer; }
+.review-finding { padding: 10px 0; border-bottom: 1px solid var(--line, #ddd); }
+.review-finding blockquote { margin: 4px 0; overflow-wrap: anywhere; }
+
+body[data-awaiting-agent] :is(.task-desk, .composer-area, .header-actions) { display: none; }
+#welcomeCreateAgent { margin-top: 12px; }
